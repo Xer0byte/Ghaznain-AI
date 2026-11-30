@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail } from 'lucide-react';
+import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail, Monitor, Tablet, Smartphone, Terminal } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -9,6 +9,7 @@ import { auth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut,
 import { generateContentWithRetry, generateContentStreamWithRetry, generateImage, generateMusic } from './lib/gemini';
 import { firestoreService } from './services/firestoreService';
 import { copyToClipboard, getUnrarExtractor, truncateText, getGeminiCompatibleMimeType, prepareCleanHistory, isTextFile, downloadExcelFile, downloadWordFile, downloadTextFile, extractFilesFromMarkdown, extractUrlsFromText, fetchWebUrlsData, formatWebUrlsForPrompt, isWebsiteCloneIntent } from './lib/utils';
+import { buildSandboxPreviewHtml, extractPrimaryCodeBlock, isWebSandboxLanguage, mergeSandboxFiles, parseSandboxFileBlocks, SandboxFile } from './lib/sandbox';
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile, sendPasswordResetEmail } from 'firebase/auth';
 import { serverTimestamp, Timestamp } from 'firebase/firestore';
 import mammoth from 'mammoth';
@@ -1567,6 +1568,7 @@ interface Message {
   imageUrl?: string;
   audioUrl?: string;
   videoUrl?: string;
+  sources?: { title: string; uri: string }[];
   timestamp?: number;
   files?: any[];
 }
@@ -1710,6 +1712,9 @@ export default function App() {
     oldCode: string;
     newCode: string;
     originalPrompt: string;
+    files?: SandboxFile[];
+    targetFile?: string;
+    fileSummary?: string;
   } | null>(null);
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(localStorage.getItem('google_access_token'));
   const [isDrivePickerLoading, setIsDrivePickerLoading] = useState(false);
@@ -1832,14 +1837,61 @@ export default function App() {
   const [isSyncingBackend, setIsSyncingBackend] = useState(false);
 
   const [consoleInput, setConsoleInput] = useState("");
-  const [consoleLogs, setConsoleLogs] = useState<{ type: 'log' | 'error' | 'input', text: string }[]>([]);
+  const [consoleLogs, setConsoleLogs] = useState<{ type: 'log' | 'warn' | 'error' | 'input', text: string }[]>([]);
+  const [previewKey, setPreviewKey] = useState(0);
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [showLiveConsole, setShowLiveConsole] = useState(false);
+  const sandboxIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    const onSandboxMessage = (event: MessageEvent) => {
+      if (!event.data || event.data.__xer0Sandbox !== true) return;
+      const lvl = event.data.level === 'error' ? 'error' : event.data.level === 'warn' ? 'warn' : 'log';
+      const txt = String(event.data.text || '');
+      if (!txt) return;
+      setConsoleLogs(prev => [...prev.slice(-99), { type: lvl, text: txt }]);
+    };
+    window.addEventListener('message', onSandboxMessage);
+    return () => window.removeEventListener('message', onSandboxMessage);
+  }, []);
 
   const handleConsoleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!consoleInput.trim()) return;
-    setConsoleLogs(prev => [...prev, { type: 'input', text: consoleInput }]);
-    setConsoleLogs(prev => [...prev, { type: 'log', text: `> Executing local command: ${consoleInput}` }]);
+    const cmd = consoleInput.trim();
+    if (!cmd) return;
     setConsoleInput("");
+
+    if (cmd.toLowerCase() === 'clear') {
+      setConsoleLogs([]);
+      return;
+    }
+    if (cmd.toLowerCase() === 'help') {
+      setConsoleLogs(prev => [
+        ...prev,
+        { type: 'input', text: cmd },
+        { type: 'log', text: 'Commands: clear | help | any JS expression (in Live Web mode, executes inside preview iframe)' }
+      ]);
+      return;
+    }
+
+    setConsoleLogs(prev => [...prev.slice(-98), { type: 'input', text: cmd }]);
+
+    if (canvasLiveWeb && sandboxIframeRef.current?.contentWindow) {
+      sandboxIframeRef.current.contentWindow.postMessage({ type: 'XER0_EVAL', code: cmd }, '*');
+      return;
+    }
+
+    if (canvasLanguage.toLowerCase() === 'javascript' || canvasLanguage.toLowerCase() === 'js') {
+      try {
+        const res = (0, eval)(cmd);
+        setConsoleLogs(prev => [...prev.slice(-98), { type: 'log', text: res === undefined ? 'undefined' : typeof res === 'object' ? JSON.stringify(res, null, 2) : String(res) }]);
+      } catch (err: any) {
+        setConsoleLogs(prev => [...prev.slice(-98), { type: 'error', text: err?.message || String(err) }]);
+      }
+      return;
+    }
+
+    setConsoleLogs(prev => [...prev.slice(-98), { type: 'log', text: `REPL available in Live Web or JavaScript mode (active: ${canvasLanguage}).` }]);
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -1973,19 +2025,80 @@ export default function App() {
   const [selectedTool, setSelectedTool] = useState<'image' | 'music' | 'learning' | 'ide' | null>(null);
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
-  const [canvasContent, setCanvasContent] = useState('');
+  const savedSandboxWorkspace = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('xer0byteSandboxWorkspace');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const [ideFiles, setIdeFiles] = useState<SandboxFile[]>(() => {
+    if (savedSandboxWorkspace?.files?.length > 0) return savedSandboxWorkspace.files;
+    return [{ name: 'index.html', content: '' }];
+  });
+  const [ideActiveFile, setIdeActiveFile] = useState<string>(() => {
+    return savedSandboxWorkspace?.activeFile || 'index.html';
+  });
+  const [canvasLanguage, setCanvasLanguage] = useState<string>(() => {
+    return savedSandboxWorkspace?.language || 'web';
+  });
+  const [canvasContent, setCanvasContent] = useState<string>(() => {
+    const files: SandboxFile[] = savedSandboxWorkspace?.files || [];
+    const active = savedSandboxWorkspace?.activeFile || 'index.html';
+    return files.find((f) => f.name === active)?.content || files[0]?.content || '';
+  });
   const [canvasOutput, setCanvasOutput] = useState('');
-  const [canvasLanguage, setCanvasLanguage] = useState('python');
   const [isCanvasRunning, setIsCanvasRunning] = useState(false);
-  const [canvasMode, setCanvasMode] = useState<'edit' | 'split'>('edit');
-  const [canvasLiveWeb, setCanvasLiveWeb] = useState(false);
-  const [ideFiles, setIdeFiles] = useState<{name: string, content: string}[]>([{name: 'index.html', content: ''}]);
-  const [ideActiveFile, setIdeActiveFile] = useState<string>('index.html');
-  const [ideDbLinked, setIdeDbLinked] = useState<boolean | null>(null);
+  const [canvasMode, setCanvasMode] = useState<'edit' | 'split'>('split');
+  const [canvasLiveWeb, setCanvasLiveWeb] = useState<boolean>(() => {
+    return isWebSandboxLanguage(savedSandboxWorkspace?.language || 'web');
+  });
+  const [ideDbLinked, setIdeDbLinked] = useState<boolean | null>(() => {
+    return localStorage.getItem('xer0byteSandboxDbLinked') === 'true';
+  });
   const [showDbLinkModal, setShowDbLinkModal] = useState(false);
   const [pendingIdeSubmitEvent, setPendingIdeSubmitEvent] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [canvasActiveProjectId, setCanvasActiveProjectId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'xer0byteSandboxWorkspace',
+        JSON.stringify({ files: ideFiles, activeFile: ideActiveFile, language: canvasLanguage })
+      );
+    } catch {
+      // Ignore storage quota issues for huge workspaces
+    }
+  }, [ideFiles, ideActiveFile, canvasLanguage]);
+
+  const openCodeInSandbox = useCallback((payload: { files?: SandboxFile[]; language: string; content: string }) => {
+    const lang = (payload.language || 'web').toLowerCase();
+    const isWeb = isWebSandboxLanguage(lang) || /<!doctype|<html/i.test(payload.content);
+    const resolvedLang = isWeb ? (lang === 'html' ? 'html' : 'web') : lang;
+
+    if (payload.files && payload.files.length > 0) {
+      const primary = payload.files.find((f) => f.name.toLowerCase().endsWith('.html')) || payload.files[0];
+      setIdeFiles(payload.files);
+      setIdeActiveFile(primary.name);
+      setCanvasContent(primary.content);
+    } else if (isWeb) {
+      setIdeFiles([{ name: 'index.html', content: payload.content }]);
+      setIdeActiveFile('index.html');
+      setCanvasContent(payload.content);
+    } else {
+      setCanvasContent(payload.content);
+    }
+    setCanvasLanguage(resolvedLang);
+    setCanvasLiveWeb(isWeb);
+    setCanvasMode('split');
+    setCanvasActiveProjectId(null);
+    setConsoleLogs([]);
+    setPreviewKey((k) => k + 1);
+    setView('ide');
+  }, []);
   
   const [idePrompt, setIdePrompt] = useState("");
   const [isThinkingIde, setIsThinkingIde] = useState(false);
@@ -2082,34 +2195,13 @@ export default function App() {
   const [sessionAssets, setSessionAssets] = useState<Record<string, string>>({});
   
   const processedSrcDoc = useMemo(() => {
-    if (!canvasLiveWeb || !canvasContent) return canvasContent;
-    const assetScript = `<script>window.Xer0Assets = ${JSON.stringify(sessionAssets)};</script>`;
-    
-    let finalDoc = canvasContent;
-    
-    // If we have multiple files, inject them into the HTML
-    const isWebLanguage = ['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase());
-    if (isWebLanguage && ideFiles.length > 1) {
-      const htmlFile = ideFiles.find(f => f.name.endsWith('.html'))?.content || canvasContent;
-      let injectedHead = '';
-      
-      ideFiles.forEach(f => {
-        if (f.name.endsWith('.css')) injectedHead += `<style>${f.content}</style>\n`;
-        if (f.name.endsWith('.js') || f.name.endsWith('.ts')) injectedHead += `<script type="module">${f.content}</script>\n`;
-      });
-      
-      if (htmlFile.includes('<head>')) {
-        finalDoc = htmlFile.replace('<head>', '<head>' + assetScript + injectedHead);
-      } else {
-        finalDoc = assetScript + injectedHead + htmlFile;
-      }
-      return finalDoc;
-    }
-
-    if (finalDoc.includes('<head>')) {
-      return finalDoc.replace('<head>', '<head>' + assetScript);
-    }
-    return assetScript + finalDoc;
+    if (!canvasLiveWeb) return canvasContent;
+    return buildSandboxPreviewHtml({
+      ideFiles,
+      activeContent: canvasContent,
+      canvasLanguage,
+      sessionAssets,
+    });
   }, [canvasContent, sessionAssets, canvasLiveWeb, ideFiles, canvasLanguage]);
 
   const [isLmThinking, setIsLmThinking] = useState(false);
@@ -2595,43 +2687,66 @@ export default function App() {
   };
 
   const handleRunCode = async () => {
-    if (!canvasContent.trim()) return;
-    
-    // Record to history if in a conversation
-    if (user && currentConversationId) {
-      await firestoreService.addMessage(user.id, currentConversationId, {
-        role: 'user',
-        text: `🚀 Execute ${canvasLanguage} code in Sandbox`
-      });
-    }
+    const hasWebFiles = isWebSandboxLanguage(canvasLanguage) && ideFiles.some((f) => f.content.trim().length > 0);
+    if (!canvasContent.trim() && !hasWebFiles) return;
 
-    // For Web languages (HTML/CSS/JS combo), we render directly in an iframe
-    if (['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase())) {
+    // Web languages render directly inside the live preview iframe without polluting main chat
+    if (isWebSandboxLanguage(canvasLanguage)) {
       setCanvasLiveWeb(true);
       setCanvasMode('split');
-      setCanvasOutput(''); // Clear simulation output for web
-      
-      // Update conv title to show activity
-      if (user && currentConversationId) {
-        firestoreService.updateConversation(user.id, currentConversationId, { title: `Live Preview: ${canvasLanguage}` });
+      setCanvasOutput('');
+      setConsoleLogs([]);
+      setPreviewKey((k) => k + 1);
+      return;
+    }
+
+    setCanvasLiveWeb(false);
+    setCanvasMode('split');
+    setConsoleLogs([]);
+
+    // Instant client-side runtime for vanilla JavaScript snippets
+    if (canvasLanguage.toLowerCase() === 'javascript') {
+      setIsCanvasRunning(true);
+      const captured: { type: 'log' | 'warn' | 'error'; text: string }[] = [];
+      const formatArg = (a: any) => {
+        if (typeof a === 'string') return a;
+        try { return JSON.stringify(a, null, 2); } catch { return String(a); }
+      };
+      const origLog = console.log;
+      const origWarn = console.warn;
+      const origError = console.error;
+      console.log = (...args: any[]) => captured.push({ type: 'log', text: args.map(formatArg).join(' ') });
+      console.warn = (...args: any[]) => captured.push({ type: 'warn', text: args.map(formatArg).join(' ') });
+      console.error = (...args: any[]) => captured.push({ type: 'error', text: args.map(formatArg).join(' ') });
+
+      try {
+        const fn = new Function(canvasContent);
+        const result = fn();
+        if (result !== undefined) {
+          captured.push({ type: 'log', text: `→ ${formatArg(result)}` });
+        }
+        setCanvasOutput(captured.length === 0 ? 'Executed cleanly (no stdout).' : '');
+        setConsoleLogs(captured);
+      } catch (err: any) {
+        setCanvasOutput('');
+        setConsoleLogs([...captured, { type: 'error', text: err?.stack || err?.message || String(err) }]);
+      } finally {
+        console.log = origLog;
+        console.warn = origWarn;
+        console.error = origError;
+        setIsCanvasRunning(false);
       }
       return;
     }
-    
-    setCanvasLiveWeb(false);
-    setCanvasMode('split');
+
     setIsCanvasRunning(true);
-    setCanvasOutput(`Initializing Xer0byte Neural Execution Engine...
-Compiling and executing ${canvasLanguage} code...
--------------------------------------------
-`);
-    
+    setCanvasOutput(`Running ${canvasLanguage}...\n-------------------------------------------\n`);
+
     try {
-      const systemInstruction = `You are a strict, ultra-fast, sandboxed code execution engine.
-Evaluate the provided code instantly. Do NOT write explanations or conversational text.
-Output ONLY the raw terminal output (stdout/stderr). If there's an error, show ONLY the error message.
-Speed and precision are your only priorities.
-Return "Code executed successfully with no output." if the program produces absolutely no output.`;
+      const systemInstruction = `You are a strict, ultra-fast sandboxed code execution engine.
+Evaluate the provided ${canvasLanguage} code accurately. Do NOT write explanations or markdown.
+Output ONLY the raw terminal output (stdout/stderr). If there is a syntax or runtime error, show ONLY the error message.
+Return "Code executed successfully with no output." if the program produces no stdout.`;
 
       const response = await generateContentWithRetry({
         model: "gemini-4-hydrogen",
@@ -2644,7 +2759,7 @@ Return "Code executed successfully with no output." if the program produces abso
       const out = response.text?.trim() || "Code executed successfully with no output.";
       setCanvasOutput(prev => prev + out);
     } catch (error: any) {
-      setCanvasOutput(prev => prev + "\nFatal Execution Engine Error:\n" + error.message);
+      setCanvasOutput(prev => prev + "\nExecution Engine Error:\n" + error.message);
     } finally {
       setIsCanvasRunning(false);
     }
@@ -2667,12 +2782,6 @@ Return "Code executed successfully with no output." if the program produces abso
     const activeIdePrompt = typeof overridePrompt === 'string' ? overridePrompt : idePrompt;
     const activeIdeEditIndex = typeof overrideEditIndex === 'number' ? overrideEditIndex : editingIdeMessageIndex;
     if (!activeIdePrompt.trim() && ideSelectedFiles.length === 0) return;
-    
-    if (['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase()) && ideDbLinked === null) {
-      setPendingIdeSubmitEvent(true);
-      setShowDbLinkModal(true);
-      return;
-    }
 
     // Check limits
     if (!user) {
@@ -2816,52 +2925,51 @@ Return "Code executed successfully with no output." if the program produces abso
 
     setIdeSelectedFiles([]);
     
-    // Safety: bound the size of currentCode very strictly
-    const boundedCode = truncateText(currentCode, 50000); 
-    
+    // Safety: bound workspace code passed to AI (include ALL workspace files so AI has full visibility)
+    const isWebLanguage = isWebSandboxLanguage(canvasLanguage);
+    const workspaceContext = isWebLanguage && ideFiles.some((f) => f.content.trim().length > 0)
+      ? ideFiles
+          .map((f) => {
+            const content = f.name === ideActiveFile ? currentCode : f.content;
+            return `[FILE: ${f.name}]\n${truncateText(content, 25000)}`;
+          })
+          .join('\n\n')
+      : truncateText(currentCode, 50000);
+
     try {
       await firestoreService.updateUserProfile(user.id, { messageCount: (user.messageCount || 0) + 1 });
       setUser(prev => prev ? { ...prev, messageCount: (prev.messageCount || 0) + 1 } : null);
-      
-      const isWebLanguage = ['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase());
-      
-      const systemInstruction = `You are Xer0byte AI, the master of efficiency.
-Your goal is to build 100% functional systems in the Sandbox with ZERO fluff.
-Be extremely direct. Provide code immediately. Skip all introductory text.
-Prioritize speed and immediate technical results.
 
-CURRENT CODE IN EDITOR:
-\`\`\`${canvasLanguage}
-${boundedCode}
-\`\`\`
+      const systemInstruction = `You are Xer0byte AI, an elite full-stack and frontend software engineer inside the Neural Sandbox.
+Build 100% functional, responsive, visually refined, zero-bug code immediately. Skip conversational fluff and deliver working code on the first response.
 
-YOUR TASK:
-1. Deliver production-grade, 100% bug-free code updates.
-${isWebLanguage 
-  ? `2. WEB IFRAME MULTI-FILE WORKSPACE: You are generating code that will run inside a client-side HTML iframe. YOU MUST OUTPUT FILES using the exact format:
+CURRENT WORKSPACE (${canvasLanguage.toUpperCase()} — active file: ${ideActiveFile}):
+${workspaceContext || '(empty workspace)'}
+
+RULES:
+1. Deliver complete, self-contained, production-ready code with ZERO placeholders or "// TODO" omissions.
+${isWebLanguage
+  ? `2. WEB MULTI-FILE OUTPUT FORMAT: Your code runs live inside an HTML iframe preview.
+   Output files using exact headers (and include index.html when building a full app):
 [FILE: index.html]
 <!DOCTYPE html>...
 [FILE: style.css]
-body { ... }
+...
 [FILE: script.js]
-console.log('hi');
-
-Always include index.html. DO NOT write Python (Flask/Django) or Node.js server backends.
-3. PROACTIVE QUESTIONING: Before writing large amounts of assumed code, proactively ask the user questions about their preferred features (e.g. "Do you want me to add TailwindCSS?" "Do you need a Database?"). Let the user answer Yes/No, then build it based on their confirmation. Be conversational and helpful.
-4. DATABASE RULES: ${ideDbLinked ? 'The user has ENABLED database integration. You may write client-side Firebase v9 code for the database.' : 'The user has DISABLED database integration. DO NOT use databases.'}
-5. ONLY Provide the updated files wrapped in the [FILE: filename] markers. Do NOT use markdown code blocks (\`\`\`).` 
-  : `2. If the user wants a backend, implement robust Firestore schemas, server-side logic, and Firebase integrations.
-3. If the user wants code update, PROVIDE THE ENTIRE UPDATED CODE BLOCK enclosed in \`\`\`${canvasLanguage} markup.
-4. You are authorized to design backend architectures, write security rules, and structure complex data models.`
+...
+   IMPORTANT: If modifying only one existing file (e.g., updating style.css), you may output only that updated [FILE: ...] block, or all updated files. Never leave inline script event handlers broken when splitting JS.
+3. PERSISTENCE & DATABASE: ${ideDbLinked ? 'Database mode is ENABLED. Use window.Xer0Storage.get(key, fallback) / window.Xer0Storage.set(key, val) for instant offline-safe state persistence, or modular client-side Firebase v9 SDK if cloud sync is requested.' : 'Pure frontend / local persistence mode. Use window.Xer0Storage.get(key, fallback) / window.Xer0Storage.set(key, val) (or in-memory state) so the app persists smoothly inside the preview without backend errors.'}
+4. Do NOT wrap [FILE: ...] blocks inside markdown triple backticks — write the raw file content directly under each [FILE: filename] line.`
+  : `2. Provide the complete updated ${canvasLanguage} code inside a single \`\`\`${canvasLanguage} ... \`\`\` code block.
+3. Ensure syntax correctness, clean edge-case handling, and zero missing imports.`
 }
-5. AI GENERATION: You can trigger image generation by stating: [GENERATE_IMAGE: prompt] and music by stating: [GENERATE_MUSIC: prompt].
-6. NO unnecessary filler. Accuracy and high-level architecture are paramount.
-${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images: [${Object.keys(sessionAssets).join(', ')}]. In code, use window.Xer0Assets['filename'] to access their base64 data.` : ''}`;
+${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(sessionAssets).join(', ')}]. Access via window.Xer0Assets['filename'].` : ''}`;
 
       const geminiModel = selectedModel === 'pro' ? 'gemini-4-argon' : 'gemini-4-hydrogen';
       const ideThinkingLevel = extendedThinking ? 'XHIGH' : (selectedModel === 'thinking' || selectedModel === 'pro' ? 'HIGH' : 'LOW');
 
       let fullAiText = "";
+      let ideSources: { title: string; uri: string }[] = [];
       const aiMsgId = (Date.now() + 1).toString();
       
       try {
@@ -2872,7 +2980,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
         const cleanedHistory = prepareCleanHistory(historyToUse, 200, 2000000);
 
         // Add initial AI message placeholder
-        setIdeMessages(prev => [...prev, { role: 'ai', text: "Analyzing Neural Patterns...", id: aiMsgId, timestamp: Date.now() }]);
+        setIdeMessages(prev => [...prev, { role: 'ai', text: "Synthesizing workspace code...", id: aiMsgId, timestamp: Date.now() }]);
 
         let stream;
         const ideTools: any[] = [];
@@ -2916,14 +3024,17 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
 
         let isFirstChunk = true;
         for await (const chunk of stream) {
-          const chunkText = chunk.text || "";
+          const chunkText = (chunk as any).text || "";
+          if (Array.isArray((chunk as any).sources) && (chunk as any).sources.length > 0) {
+            ideSources = (chunk as any).sources;
+          }
           if (isFirstChunk && chunkText) {
             setIsThinkingIde(false);
             isFirstChunk = false;
           }
           fullAiText += chunkText;
           setIdeMessages(prev => prev.map(msg => 
-            msg.id === aiMsgId ? { ...msg, text: fullAiText } : msg
+            msg.id === aiMsgId ? { ...msg, text: fullAiText, ...(ideSources.length > 0 ? { sources: ideSources } : {}) } : msg
           ));
         }
 
@@ -2947,49 +3058,68 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
         });
       }
 
-      // Check if response contains multiple files using [FILE: filename]
-      const fileBlocks: {name: string, content: string}[] = [];
-      const fileRegex = /\[FILE:\s*([\w.-]+)\]\n([\s\S]*?)(?=\n\[FILE:|$)/gi;
-      let match;
-      while ((match = fileRegex.exec(fullAiText)) !== null) {
-        fileBlocks.push({ name: match[1], content: match[2].trim() });
-      }
+      const parsedBlocks = parseSandboxFileBlocks(fullAiText);
+      const syncedExistingFiles = isWebLanguage
+        ? ideFiles.map(f => f.name === ideActiveFile ? { ...f, content: currentCode } : f)
+        : ideFiles;
 
-      if (fileBlocks.length > 0) {
-        setIdeFiles(fileBlocks);
-        const activeFileName = fileBlocks.find(f => f.name === 'index.html')?.name || fileBlocks[0].name;
-        setIdeActiveFile(activeFileName);
-        
-        const htmlContent = fileBlocks.find(f => f.name === 'index.html')?.content || fileBlocks[0].content;
-        
-        if (canvasContent && canvasContent.trim() && htmlContent && htmlContent.trim()) {
-           setPendingCodeUpdate({
-             oldCode: canvasContent,
-             newCode: htmlContent,
-             originalPrompt
-           });
+      if (parsedBlocks.length > 0) {
+        const merged = mergeSandboxFiles(syncedExistingFiles, parsedBlocks, ideActiveFile);
+        const hadExistingCode = currentCode.trim().length > 0 || syncedExistingFiles.some(f => f.content.trim().length > 0);
+        const oldMatchingCode = syncedExistingFiles.find(f => f.name === merged.nextActiveFile)?.content || currentCode;
+
+        if (hadExistingCode && oldMatchingCode.trim() && merged.nextContent.trim()) {
+          setPendingCodeUpdate({
+            oldCode: oldMatchingCode,
+            newCode: merged.nextContent,
+            originalPrompt,
+            files: merged.files,
+            targetFile: merged.nextActiveFile,
+            fileSummary: `${parsedBlocks.length} file(s): ${parsedBlocks.map(b => b.name).join(', ')}`,
+          });
         } else {
-           setCanvasContent(htmlContent);
-           setCanvasHistory(prev => [{ prompt: originalPrompt, code: htmlContent, timestamp: Date.now() }, ...prev].slice(0, 50));
+          setIdeFiles(merged.files);
+          setIdeActiveFile(merged.nextActiveFile);
+          setCanvasContent(merged.nextContent);
+          if (isWebLanguage) {
+            setCanvasLiveWeb(true);
+            setCanvasMode('split');
+            setConsoleLogs([]);
+            setPreviewKey(k => k + 1);
+          }
+          setCanvasHistory(prev => [{ prompt: originalPrompt, code: merged.nextContent, timestamp: Date.now() }, ...prev].slice(0, 50));
         }
-        setAlertModal({ isOpen: true, message: "Multi-file workspace generated successfully!" });
       } else {
-        // Check if response contains a code block matching the current language
-        const codeMatch = fullAiText.match(new RegExp("\`\`\`(?:" + canvasLanguage + "|javascript|typescript|html|css|python|java|csharp|php|ruby|go|swift|kotlin|dart|elixir|erlang|c|cpp|rust|zig|nim|d|ada|assembly|r|julia|sql|prolog|lisp|haskell|clojure|scala|ocaml|fsharp|bash|basic|cobol|crystal|fortran|groovy|lua|pascal|perl|brainfuck)?\\n([\\s\\S]*?)\`\`\`", "i"));
-        
-        if (codeMatch && codeMatch[1]) {
-          const newCode = codeMatch[1].trim();
-          if (canvasContent && canvasContent.trim()) {
-            // Trigger Sandboxed Code Split-Diff Viewer
+        const extractedCode = extractPrimaryCodeBlock(fullAiText, canvasLanguage);
+        if (extractedCode) {
+          const looksLikeHtml = /<!doctype\s+html|<html[\s>]/i.test(extractedCode);
+          if (currentCode.trim()) {
+            const updatedFiles = isWebLanguage
+              ? mergeSandboxFiles(syncedExistingFiles, [{ name: ideActiveFile || 'index.html', content: extractedCode }], ideActiveFile).files
+              : undefined;
             setPendingCodeUpdate({
-              oldCode: canvasContent,
-              newCode,
-              originalPrompt
+              oldCode: currentCode,
+              newCode: extractedCode,
+              originalPrompt,
+              files: updatedFiles,
+              targetFile: ideActiveFile || 'index.html',
             });
           } else {
-            // No current file content - just save it directly
-            setCanvasContent(newCode);
-            setCanvasHistory(prev => [{ prompt: originalPrompt, code: newCode, timestamp: Date.now() }, ...prev].slice(0, 50));
+            if (isWebLanguage || looksLikeHtml) {
+              if (!isWebLanguage && looksLikeHtml) setCanvasLanguage('web');
+              const targetName = ideActiveFile || 'index.html';
+              const merged = mergeSandboxFiles(syncedExistingFiles, [{ name: targetName, content: extractedCode }], targetName);
+              setIdeFiles(merged.files);
+              setIdeActiveFile(merged.nextActiveFile);
+              setCanvasContent(merged.nextContent);
+              setCanvasLiveWeb(true);
+              setCanvasMode('split');
+              setConsoleLogs([]);
+              setPreviewKey(k => k + 1);
+            } else {
+              setCanvasContent(extractedCode);
+            }
+            setCanvasHistory(prev => [{ prompt: originalPrompt, code: extractedCode, timestamp: Date.now() }, ...prev].slice(0, 50));
           }
         }
       }
@@ -3481,10 +3611,14 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
       });
 
       let fullAiText = "";
+      let groundingSources: { title: string; uri: string }[] = [];
       let lastUpdateTime = Date.now();
       
       // The streamResult is already an async generator based on the linter error
       for await (const chunk of (streamResult as any)) {
+        if (Array.isArray(chunk.sources) && chunk.sources.length > 0) {
+          groundingSources = chunk.sources;
+        }
         const chunkText = chunk.text ? (typeof chunk.text === 'function' ? chunk.text() : chunk.text) : "";
         if (chunkText) {
           fullAiText += chunkText;
@@ -3519,7 +3653,12 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
         if (lastIndex !== -1) {
           const next = [...prev];
           // Replace streaming message with "finalized" message in local state
-          next[lastIndex] = { ...next[lastIndex], text: fullAiText, id: finalAiMsgId };
+          next[lastIndex] = {
+            ...next[lastIndex],
+            text: fullAiText,
+            id: finalAiMsgId,
+            ...(groundingSources.length > 0 ? { sources: groundingSources } : {}),
+          };
           return next;
         }
         return prev;
@@ -3749,6 +3888,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
           await firestoreService.addMessage(user.id, activeConvId, { 
             role: 'ai', 
             text: fullAiText,
+            ...(groundingSources.length > 0 ? { sources: groundingSources } : {}),
           }, finalAiMsgId);
         }
       }
@@ -5080,12 +5220,26 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
           oldCode={pendingCodeUpdate.oldCode}
           newCode={pendingCodeUpdate.newCode}
           originalPrompt={pendingCodeUpdate.originalPrompt}
+          fileSummary={pendingCodeUpdate.fileSummary}
           theme={theme}
           onAccept={() => {
+            if (pendingCodeUpdate.files && pendingCodeUpdate.files.length > 0) {
+              setIdeFiles(pendingCodeUpdate.files);
+              if (pendingCodeUpdate.targetFile) {
+                setIdeActiveFile(pendingCodeUpdate.targetFile);
+              }
+            } else if (isWebSandboxLanguage(canvasLanguage) && ideFiles.length > 0) {
+              setIdeFiles(prev => prev.map(f => f.name === ideActiveFile ? { ...f, content: pendingCodeUpdate.newCode } : f));
+            }
             setCanvasContent(pendingCodeUpdate.newCode);
+            if (isWebSandboxLanguage(canvasLanguage)) {
+              setCanvasLiveWeb(true);
+              setCanvasMode('split');
+              setConsoleLogs([]);
+              setPreviewKey(k => k + 1);
+            }
             setCanvasHistory(prev => [{ prompt: pendingCodeUpdate.originalPrompt, code: pendingCodeUpdate.newCode, timestamp: Date.now() }, ...prev].slice(0, 50));
             setPendingCodeUpdate(null);
-            setAlertModal({ isOpen: true, message: "Code Upgrades applied and merged successfully into the active workspace!" });
           }}
           onReject={() => {
             setPendingCodeUpdate(null);
@@ -5913,6 +6067,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                     setCanvasActiveProjectId={setCanvasActiveProjectId}
                     setView={setView}
                     setModals={setModals}
+                    onOpenInSandbox={openCodeInSandbox}
                   />
                 ))}
                 </AnimatePresence>
@@ -6706,7 +6861,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
           <div className={`w-full flex flex-col pt-[60px] md:pt-0 pb-0 absolute inset-0 bg-black ${isFullscreen ? 'z-[100] fixed h-screen [@supports(height:100dvh)]:h-[100dvh] w-screen [@supports(width:100dvw)]:w-[100dvw]' : 'z-40 h-full'}`}>
             <div className={`flex flex-wrap justify-between items-center p-2 sm:p-4 border-b gap-2 z-10 ${theme === 'dark' ? 'border-[#333] bg-[#0a0a0a]' : 'border-[#ddd] bg-white'}`}>
               <div className="flex items-center gap-2 w-full sm:w-auto overflow-hidden">
-                <button onClick={handleNewChat} className="p-1.5 hover:opacity-70 flex-shrink-0" title="Close & New Chat"><X size={18}/></button>
+                <button onClick={() => setView(messages.length > 0 ? 'chat' : 'home')} className="p-1.5 hover:opacity-70 flex-shrink-0" title="Exit Sandbox"><X size={18}/></button>
                 <div className="flex items-center flex-shrink-0">
                   <button 
                     onClick={() => { setShowIdeHistory(!showIdeHistory); setShowIdeChat(false); setShowIdeDatabase(false); }} 
@@ -6718,7 +6873,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                   <button 
                     onClick={() => { setShowIdeDatabase(!showIdeDatabase); setShowIdeChat(false); setShowIdeHistory(false); }} 
                     className={`p-1.5 sm:p-2 rounded-r-lg transition-colors ${showIdeDatabase ? (theme === 'dark' ? 'bg-[#333] text-[#00ff9d]' : 'bg-[#ddd] text-[#006633]') : 'hover:opacity-70'}`}
-                    title="Database/Backend"
+                    title="Workspace Storage & DB Settings"
                   >
                     <HardDrive size={16} />
                   </button>
@@ -6731,7 +6886,13 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                   <div className="relative flex items-center">
                     <select 
                       value={canvasLanguage} 
-                      onChange={e => setCanvasLanguage(e.target.value)} 
+                      onChange={e => {
+                        const nextLang = e.target.value;
+                        setCanvasLanguage(nextLang);
+                        const nextWeb = isWebSandboxLanguage(nextLang);
+                        setCanvasLiveWeb(nextWeb);
+                        if (nextWeb) setCanvasMode('split');
+                      }} 
                       className="bg-transparent text-[10px] sm:text-xs outline-none font-mono focus:text-[#00ff9d] appearance-none cursor-pointer pr-4"
                     >
                       <optgroup label="Popular">
@@ -6822,27 +6983,29 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1 sm:gap-2 w-full sm:w-auto justify-end">
+              <div className="flex items-center gap-1 sm:gap-2 w-full sm:w-auto justify-end flex-wrap">
                 {/* Starter Code Templates Dropdown */}
                 <div className="relative">
                   <button 
                     onClick={() => setIsTemplateDropdownOpen(!isTemplateDropdownOpen)}
-                    className={`flex items-center gap-1 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#00ff9d] hover:text-[#00ff9d] bg-[#111]' : 'border-[#ccc] text-[#555] hover:border-[#006633] hover:text-[#006633] bg-white'}`}
+                    className={`flex items-center gap-1 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#00ff9d] hover:text-[#00ff9d] bg-[#111]' : 'border-[#ccc] text-[#555] hover:border-[#006633] hover:text-[#006633] bg-white'}`}
                   >
-                    <span>Templates 🪄</span>
+                    <span>Templates</span>
                   </button>
                   {isTemplateDropdownOpen && (
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setIsTemplateDropdownOpen(false)}></div>
-                      <div className={`absolute right-0 top-9 w-64 rounded-2xl border shadow-2xl py-2 z-50 animate-in fade-in slide-in-from-top-2 p-1 text-left ${theme === 'dark' ? 'bg-[#0f0f0f] border-[#222] text-white' : 'bg-white border-[#ddd] text-black'}`}>
+                      <div className={`absolute right-0 top-9 w-72 max-h-[70vh] overflow-y-auto rounded-2xl border shadow-2xl py-2 z-50 animate-in fade-in slide-in-from-top-2 p-1 text-left ${theme === 'dark' ? 'bg-[#0f0f0f] border-[#222] text-white' : 'bg-white border-[#ddd] text-black'}`}>
                         <div className="px-3 py-1 text-[9px] font-black uppercase tracking-widest text-[#888] mb-1.5">Boilerplate Presets</div>
                         {STARTER_TEMPLATES.map((t) => (
                           <div 
                             key={t.id}
                             onClick={() => {
-                              setCanvasContent(t.code);
-                              setCanvasLanguage(t.language);
-                              setCanvasMode('split');
+                              openCodeInSandbox({
+                                files: [{ name: 'index.html', content: t.code }],
+                                language: t.language || 'html',
+                                content: t.code,
+                              });
                               setIsTemplateDropdownOpen(false);
                             }}
                             className={`p-2.5 rounded-xl cursor-pointer text-left transition-all ${theme === 'dark' ? 'hover:bg-white/5' : 'hover:bg-black/5'}`}
@@ -6862,28 +7025,25 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                 <button 
                   onClick={handleRunCode}
                   disabled={isCanvasRunning || isThinkingIde}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all ${(isCanvasRunning || isThinkingIde) ? 'opacity-50 cursor-not-allowed' : ''} ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#00ff9d] hover:text-[#00ff9d] bg-[#111]' : 'border-[#ccc] text-[#555] hover:border-[#006633] hover:text-[#006633] bg-white'}`}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${(isCanvasRunning || isThinkingIde) ? 'opacity-50 cursor-not-allowed' : ''} ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#00ff9d] hover:text-[#00ff9d] bg-[#111]' : 'border-[#ccc] text-[#555] hover:border-[#006633] hover:text-[#006633] bg-white'}`}
                 >
                   <Play size={12} fill="currentColor" /> {isCanvasRunning ? 'Running' : 'Run'}
                 </button>
-                <button onClick={() => setCanvasMode(canvasMode === 'edit' ? 'split' : 'edit')} className={`px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:bg-[#222] bg-[#111]' : 'border-[#ccc] text-[#555] hover:bg-[#eee] bg-white'}`}>
-                  {canvasMode === 'edit' ? 'Output' : 'Editor'}
+                <button onClick={() => setCanvasMode(canvasMode === 'edit' ? 'split' : 'edit')} className={`px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:bg-[#222] bg-[#111]' : 'border-[#ccc] text-[#555] hover:bg-[#eee] bg-white'}`}>
+                  {canvasMode === 'edit' ? 'Preview' : 'Editor Only'}
                 </button>
-              </div>
-            </div>
-              <div className="flex items-center gap-1 sm:gap-2">
-                <button onClick={() => setIsFullscreen(!isFullscreen)} className={`p-2 rounded-full transition-all hidden md:flex items-center gap-1.5 ${theme === 'dark' ? 'hover:bg-[#222] text-[#aaa]' : 'hover:bg-[#eee] text-[#555]'}`}>
-                  {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+                <button onClick={() => setIsFullscreen(!isFullscreen)} className={`p-2 rounded-full transition-all hidden md:flex items-center gap-1.5 ${theme === 'dark' ? 'hover:bg-[#222] text-[#aaa]' : 'hover:bg-[#eee] text-[#555]'}`} title="Toggle Fullscreen">
+                  {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
                 </button>
-                <div className={`h-8 w-[1px] ${theme === 'dark' ? 'bg-white/10' : 'bg-black/10'} mx-1 hidden md:block`}></div>
                 <button 
                   onClick={() => setShowIdeChat(!showIdeChat)}
                   className={`p-2 rounded-full transition-all ${showIdeChat ? (theme === 'dark' ? 'bg-[#00ff9d] text-black' : 'bg-black text-white') : (theme === 'dark' ? 'hover:bg-[#222]' : 'hover:bg-[#eee]')}`}
                   title="Toggle AI Sidebar"
                 >
-                  <MessageSquare size={18}/>
+                  <MessageSquare size={16}/>
                 </button>
               </div>
+            </div>
             
             <div className={`flex-1 relative overflow-hidden flex flex-col md:flex-row pb-[60px] ${theme === 'dark' ? 'bg-[#1a1a1a]' : 'bg-white'}`}>
               {(showIdeHistory || showIdeChat || showIdeDatabase) && (
@@ -6905,15 +7065,20 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                       onClick={() => { setShowIdeDatabase(true); setShowIdeChat(false); setShowIdeHistory(false); }}
                       className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-bold transition-all ${showIdeDatabase ? (theme === 'dark' ? 'bg-[#222] text-white' : 'bg-white text-black shadow-sm') : 'opacity-40'}`}
                     >
-                      <HardDrive size={14} /> Database
+                      <HardDrive size={14} /> Data
                     </button>
                     <button 
                       onClick={async () => {
-                        const newConv = await firestoreService.createSandboxConversation(user!.id, "New Sandbox Chat");
+                        if (!user) {
+                          setModals(prev => ({ ...prev, signIn: true }));
+                          return;
+                        }
+                        const newConv = await firestoreService.createSandboxConversation(user.id, "New Sandbox Chat");
                         setCurrentIdeConversationId(newConv.id);
                         setIdeMessages([]);
                         setShowIdeChat(true);
                         setShowIdeHistory(false);
+                        setShowIdeDatabase(false);
                       }}
                       className={`px-3 py-1 flex items-center justify-center rounded-full border transition-all text-xs font-bold ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#777] hover:text-white bg-transparent' : 'border-[#ccc] text-[#555] hover:border-[#999] hover:text-black bg-transparent'}`}
                       title="New Chat"
@@ -6958,6 +7123,7 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                                  setCanvasActiveProjectId={setCanvasActiveProjectId}
                                  setView={setView}
                                  setModals={setModals}
+                                 onOpenInSandbox={openCodeInSandbox}
                                  compact={true}
                               />
                             ))}
@@ -7022,7 +7188,13 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                                 <MessageSquare size={12} className={currentIdeConversationId === conv.id ? "text-[#00ff9d]" : "opacity-40"} />
                                 <div className={`text-sm font-medium line-clamp-1 ${currentIdeConversationId === conv.id ? "text-[#00ff9d]" : ""}`}>{conv.title}</div>
                               </div>
-                              <div className="text-[10px] opacity-40">{new Date(conv.timestamp).toLocaleString()}</div>
+                              <div className="text-[10px] opacity-40">
+                                {(() => {
+                                  const rawTs = conv.updatedAt || conv.createdAt || conv.timestamp;
+                                  const ms = rawTs?.seconds ? rawTs.seconds * 1000 : (typeof rawTs === 'number' || typeof rawTs === 'string' ? new Date(rawTs).getTime() : 0);
+                                  return ms && !Number.isNaN(ms) ? new Date(ms).toLocaleString() : 'Recent session';
+                                })()}
+                              </div>
                             </div>
                           ))
                         )}
@@ -7037,14 +7209,20 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                             <div 
                               key={i} 
                               onClick={() => {
+                                const looksLikeHtml = /<!doctype|<html/i.test(h.code);
                                 setCanvasContent(h.code);
-                                const match = h.code.match(/\`\`\`([a-z0-9#\-\+]+)?\n/i);
-                                if (match && match[1]) setCanvasLanguage(match[1].toLowerCase());
+                                if (looksLikeHtml) {
+                                  setIdeFiles([{ name: 'index.html', content: h.code }]);
+                                  setIdeActiveFile('index.html');
+                                  setCanvasLanguage('web');
+                                  setCanvasLiveWeb(true);
+                                  setCanvasMode('split');
+                                }
                               }}
                               className={`p-4 border-b cursor-pointer transition-colors group ${theme === 'dark' ? 'border-[#222] hover:bg-[#1a1a1a]' : 'border-[#eee] hover:bg-[#f0f0f0]'}`}
                             >
                               <div className="text-sm font-medium line-clamp-2 mb-1 group-hover:text-[#00ff9d] italic">"{h.prompt}"</div>
-                              <div className="text-[10px] opacity-40">{new Date(h.timestamp).toLocaleString()}</div>
+                              <div className="text-[10px] opacity-40">{h.timestamp ? new Date(h.timestamp).toLocaleString() : ''}</div>
                             </div>
                           ))
                         )}
@@ -7055,100 +7233,74 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                   {showIdeDatabase && (
                     <div className="flex-1 flex flex-col min-h-0">
                       <div className="p-4 border-b font-bold flex justify-between items-center text-xs opacity-60">
-                        <span>Backend Cloud Services</span>
-                        <div className="flex items-center gap-4">
-                          <div className="flex items-center gap-1.5">
-                            <div className="w-2 h-2 rounded-full bg-[#00ff9d] animate-pulse"></div>
-                            <span className="text-[#00ff9d] uppercase">Online</span>
-                          </div>
-                          <button onClick={() => setShowIdeDatabase(false)} className="md:hidden"><X size={14}/></button>
-                        </div>
+                        <span>Workspace Data & DB Mode</span>
+                        <button onClick={() => setShowIdeDatabase(false)} className="md:hidden"><X size={14}/></button>
                       </div>
-                      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-6">
-                        {!isBackendActive ? (
-                          <div className={`p-6 rounded-2xl border-2 border-dashed text-center flex flex-col items-center gap-4 ${theme === 'dark' ? 'border-[#333] bg-[#111]' : 'border-[#ddd] bg-gray-50'}`}>
-                            <div className="w-16 h-16 rounded-full bg-[#00ff9d]/10 flex items-center justify-center text-[#00ff9d]">
-                              <Lock size={32} />
-                            </div>
-                            <div>
-                              <h3 className="text-sm font-bold mb-1">Neural Backend Locked</h3>
-                              <p className="text-[10px] opacity-60 leading-relaxed max-w-[200px] mx-auto">
-                                Activate your cloud infrastructure to start building full-stack applications with real-time data persistence.
-                              </p>
-                            </div>
-                            <button 
-                              onClick={async () => {
-                                setIsSyncingBackend(true);
-                                // Simulation of activation/sync
-                                await new Promise(r => setTimeout(r, 2000));
-                                setIsBackendActive(true);
-                                setIsSyncingBackend(false);
-                              }}
-                              disabled={isSyncingBackend}
-                              className={`w-full py-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${theme === 'dark' ? 'bg-[#00ff9d] text-black hover:bg-white' : 'bg-black text-white hover:bg-gray-800'}`}
-                            >
-                              {isSyncingBackend ? (
-                                <RefreshCw size={14} className="animate-spin" />
-                              ) : (
-                                <CheckCircle size={14} />
-                              )}
-                              {isSyncingBackend ? "Syncing Clusters..." : "Activate Cloud Backend"}
-                            </button>
-                            <p className="text-[9px] opacity-40 italic">By activating, you agree to Xer0byte Neural Cloud terms.</p>
-                          </div>
-                        ) : (
-                          <>
-                            <div>
-                              <h4 className="text-[10px] uppercase font-bold opacity-40 mb-3 tracking-widest">Active Neural Nodes</h4>
-                              <div className="space-y-2">
-                                 {[
-                                   { name: 'Auth Node', path: 'firebase/auth', status: 'Secure' },
-                                   { name: 'Neural Store', path: 'google/firestore', status: 'Live' },
-                                   { name: 'Asset Bucket', path: 'firebase/storage', status: 'Active' },
-                                   { name: 'Real-time Socket', path: 'neural/stream', status: 'Online' }
-                                 ].map((col, idx) => (
-                                   <div key={idx} className={`p-3 rounded-xl border flex justify-between items-center ${theme === 'dark' ? 'bg-[#161616] border-[#222]' : 'bg-white border-[#eee]'}`}>
-                                     <div>
-                                       <div className="text-xs font-bold flex items-center gap-2">
-                                         <HardDrive size={12} className="text-[#00ff9d]" />
-                                         {col.name}
-                                       </div>
-                                       <div className="text-[10px] opacity-40 font-mono mt-0.5">{col.path}</div>
-                                     </div>
-                                     <div className="px-2 py-0.5 bg-[#00ff9d]/10 text-[#00ff9d] text-[9px] font-bold rounded uppercase">
-                                       {col.status}
-                                     </div>
-                                   </div>
-                                 ))}
-                              </div>
-                            </div>
-
-                            <div className={`p-4 rounded-2xl border-2 border-dashed ${theme === 'dark' ? 'border-[#333]' : 'border-[#ddd]'}`}>
-                              <div className="flex items-center gap-3 mb-2">
-                                <Lock size={16} className="text-[#00ff9d]" />
-                                <span className="text-xs font-bold uppercase tracking-wider">Cloud Integrity</span>
-                              </div>
-                              <p className="text-[10px] opacity-60 leading-relaxed">
-                                Sandbox cloud state is fully synced. Changes in code will automatically update your neural database schema.
-                              </p>
-                            </div>
-
-                            <button 
+                      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
+                        <div className={`p-4 rounded-2xl border ${theme === 'dark' ? 'border-[#222] bg-[#141414]' : 'border-[#ddd] bg-white'}`}>
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <span className="text-xs font-bold">Database & Persistence Codegen</span>
+                            <button
                               onClick={() => {
-                                setIdePrompt("Optimize my current backend configuration and check for security vulnerabilities.");
-                                setShowIdeChat(true);
-                                setShowIdeDatabase(false);
+                                const next = !ideDbLinked;
+                                setIdeDbLinked(next);
+                                localStorage.setItem('xer0byteSandboxDbLinked', String(next));
                               }}
-                              className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all ${theme === 'dark' ? 'bg-[#222] border border-[#333] hover:border-[#00ff9d] text-[#00ff9d]' : 'bg-white border border-[#ddd] hover:border-black text-black'}`}
+                              className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                                ideDbLinked
+                                  ? 'bg-[#00ff9d] text-black'
+                                  : theme === 'dark' ? 'bg-[#222] text-gray-300' : 'bg-gray-200 text-gray-700'
+                              }`}
                             >
-                              <Wrench size={14} /> Full System Audit
+                              {ideDbLinked ? 'Enabled' : 'Local Only'}
                             </button>
-                          </>
-                        )}
-
-                        <div className="opacity-20 text-[9px] text-center uppercase tracking-widest mt-auto pt-10">
-                          Secure Cloud Infrastructure v4.2
+                          </div>
+                          <p className="text-[11px] opacity-65 leading-relaxed">
+                            When enabled, the Sandbox AI generates persistent storage schemas using <code className="font-mono text-[#00ff9d]">window.Xer0Storage</code> or client-side Firebase v9 SDKs.
+                          </p>
                         </div>
+
+                        <div className={`p-4 rounded-2xl border space-y-3 ${theme === 'dark' ? 'border-[#222] bg-[#141414]' : 'border-[#ddd] bg-white'}`}>
+                          <div className="text-xs font-bold">Preview Storage Helpers</div>
+                          <p className="text-[11px] opacity-65 leading-relaxed">
+                            Every web app in the preview automatically gets <code className="font-mono">Xer0Storage.get(key, fallback)</code> and <code className="font-mono">Xer0Storage.set(key, val)</code>.
+                          </p>
+                          <div className="flex flex-col gap-2">
+                            <button
+                              onClick={() => {
+                                const snippet = `const firebaseConfig = ${JSON.stringify(firebaseAppConfig, null, 2)};`;
+                                copyToClipboard(snippet);
+                                setAlertModal({ isOpen: true, message: "Firebase Web config snippet copied to clipboard." });
+                              }}
+                              className={`w-full py-2 rounded-xl text-xs font-bold border transition-all ${theme === 'dark' ? 'bg-[#1a1a1a] border-[#333] hover:border-[#00ff9d] text-white' : 'bg-gray-50 border-gray-300 hover:border-black text-black'}`}
+                            >
+                              Copy Firebase Config Snippet
+                            </button>
+                            <button
+                              onClick={() => {
+                                Object.keys(localStorage).forEach(k => {
+                                  if (k.startsWith('xer0_sb_')) localStorage.removeItem(k);
+                                });
+                                setPreviewKey(k => k + 1);
+                                setAlertModal({ isOpen: true, message: "Cleared sandbox preview storage data." });
+                              }}
+                              className={`w-full py-2 rounded-xl text-xs font-bold border transition-all ${theme === 'dark' ? 'bg-[#1a1a1a] border-[#333] hover:border-red-400 text-red-400' : 'bg-gray-50 border-gray-300 hover:border-red-600 text-red-600'}`}
+                            >
+                              Reset Preview Storage
+                            </button>
+                          </div>
+                        </div>
+
+                        <button 
+                          onClick={() => {
+                            setShowIdeChat(true);
+                            setShowIdeDatabase(false);
+                            handleIdeSubmit("Audit the current workspace code for runtime bugs, broken handlers, edge cases, and responsiveness issues, then fix them.");
+                          }}
+                          className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all ${theme === 'dark' ? 'bg-[#00ff9d] text-black hover:bg-white' : 'bg-black text-white hover:bg-gray-800'}`}
+                        >
+                          <Wrench size={14} /> Audit Workspace with AI
+                        </button>
                       </div>
                     </div>
                   )}
@@ -7256,34 +7408,71 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                            <FileIcon size={12} className="inline opacity-60 shrink-0"/>
                            <span className="truncate">{file.name}</span>
                          </div>
-                         {ideFiles.length > 1 && (
-                           <button 
+                         <div className="flex items-center gap-1 shrink-0">
+                           <button
                              onClick={(e) => {
                                e.stopPropagation();
-                               const confirmDelete = window.confirm(`Are you sure you want to delete ${file.name}?`);
-                               if (confirmDelete) {
-                                  const newFiles = ideFiles.filter(f => f.name !== file.name);
-                                  setIdeFiles(newFiles);
-                                  if (ideActiveFile === file.name) {
-                                    setIdeActiveFile(newFiles[0].name);
-                                    setCanvasContent(newFiles[0].content);
-                                  }
-                               }
+                               setPromptModal({
+                                 isOpen: true,
+                                 title: 'Rename File',
+                                 defaultValue: file.name,
+                                 placeholder: 'e.g., styles.css',
+                                 onConfirm: (nextName: string) => {
+                                   const trimmed = nextName.trim();
+                                   if (!trimmed || trimmed === file.name) return;
+                                   if (ideFiles.some(f => f.name === trimmed)) {
+                                     setAlertModal({ isOpen: true, message: `${trimmed} already exists.` });
+                                     return;
+                                   }
+                                   setIdeFiles(prev => prev.map(f => f.name === file.name ? { ...f, name: trimmed } : f));
+                                   if (ideActiveFile === file.name) setIdeActiveFile(trimmed);
+                                 },
+                               });
                              }}
-                             className="opacity-0 group-hover:opacity-100 hover:text-red-500 transition-opacity shrink-0"
-                             title="Delete File"
+                             className="opacity-0 group-hover:opacity-100 hover:text-[#00ff9d] transition-opacity"
+                             title="Rename File"
                            >
-                              <X size={12} />
+                             <Edit2 size={11} />
                            </button>
-                         )}
+                           {ideFiles.length > 1 && (
+                             <button 
+                               onClick={(e) => {
+                                 e.stopPropagation();
+                                 setConfirmModal({
+                                   isOpen: true,
+                                   message: `Delete ${file.name} from the workspace?`,
+                                   onConfirm: () => {
+                                     const newFiles = ideFiles.filter(f => f.name !== file.name);
+                                     setIdeFiles(newFiles);
+                                     if (ideActiveFile === file.name && newFiles[0]) {
+                                       setIdeActiveFile(newFiles[0].name);
+                                       setCanvasContent(newFiles[0].content);
+                                     }
+                                   }
+                                 });
+                               }}
+                               className="opacity-0 group-hover:opacity-100 hover:text-red-500 transition-opacity shrink-0"
+                               title="Delete File"
+                             >
+                                <X size={12} />
+                             </button>
+                           )}
+                         </div>
                       </div>
                     ))}
                   </div>
                 )}
                 
                 <div className={`flex-1 flex flex-col relative`}>
-                  <div className="px-4 py-1.5 bg-black/20 text-xs font-mono font-bold opacity-50 uppercase tracking-wider text-black dark:text-white">
-                    {ideFiles.length > 1 && ['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase()) ? ideActiveFile : `Source Code (${canvasLanguage})`}
+                  <div className="px-4 py-1.5 bg-black/20 text-xs font-mono font-bold opacity-50 uppercase tracking-wider text-black dark:text-white flex items-center justify-between">
+                    <span>{isWebSandboxLanguage(canvasLanguage) && ideFiles.length >= 1 ? ideActiveFile : `Source Code (${canvasLanguage})`}</span>
+                    <button
+                      onClick={() => copyToClipboard(canvasContent)}
+                      className="hover:opacity-100 opacity-70 flex items-center gap-1 text-[10px]"
+                      title="Copy Active File"
+                    >
+                      <Copy size={11} /> Copy
+                    </button>
                   </div>
                   {isThinkingIde && (
                     <div className="absolute inset-0 bg-black/20 z-10 flex items-center justify-center backdrop-blur-[1px]">
@@ -7295,9 +7484,10 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                   <textarea 
                     value={canvasContent}
                     onChange={(e) => {
-                      setCanvasContent(e.target.value);
-                      if (['html', 'web', 'javascript-web'].includes(canvasLanguage.toLowerCase()) && ideFiles.length > 0) {
-                        setIdeFiles(prev => prev.map(f => f.name === ideActiveFile ? { ...f, content: e.target.value } : f));
+                      const val = e.target.value;
+                      setCanvasContent(val);
+                      if (isWebSandboxLanguage(canvasLanguage) && ideFiles.length > 0) {
+                        setIdeFiles(prev => prev.map(f => f.name === ideActiveFile ? { ...f, content: val } : f));
                       }
                     }}
                     placeholder="Write, paste code, or ask AI below to generate code here..."
@@ -7308,28 +7498,152 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
               </div>
 
               {canvasMode === 'split' && (
-                <div className={`flex-1 flex flex-col h-[50vh] md:h-full bg-black z-10`}>
-                  <div className="px-4 py-1.5 bg-[#111] border-b border-[#333] text-xs font-mono font-bold text-[#00ff9d] uppercase tracking-wider flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                       <span>{canvasLiveWeb ? 'Live Web Preview' : 'Console Output'}</span>
-                       {isCanvasRunning && <span className="animate-pulse w-2 h-2 rounded-full bg-[#00ff9d]"></span>}
+                <div className={`flex-1 flex flex-col h-[50vh] md:h-full bg-black z-10 min-w-0`}>
+                  <div className="px-3 py-1.5 bg-[#111] border-b border-[#333] text-xs font-mono font-bold text-[#00ff9d] uppercase tracking-wider flex justify-between items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                       <span className="truncate">{canvasLiveWeb ? 'Live Web Preview' : 'Console Output'}</span>
+                       {isCanvasRunning && <span className="animate-pulse w-2 h-2 rounded-full bg-[#00ff9d] shrink-0"></span>}
                     </div>
-                    <button 
-                      onClick={() => setCanvasOutput('')}
-                      className="p-1 hover:text-white transition-colors opacity-50 hover:opacity-100"
-                      title="Clear Console"
-                    >
-                      <RefreshCw size={14} />
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canvasLiveWeb && (
+                        <>
+                          <div className="hidden sm:flex items-center bg-[#1a1a1a] rounded-lg p-0.5 border border-[#2a2a2a]">
+                            <button
+                              onClick={() => setPreviewDevice('desktop')}
+                              className={`p-1 rounded ${previewDevice === 'desktop' ? 'bg-[#00ff9d] text-black' : 'text-gray-400 hover:text-white'}`}
+                              title="Desktop View"
+                            >
+                              <Monitor size={12} />
+                            </button>
+                            <button
+                              onClick={() => setPreviewDevice('tablet')}
+                              className={`p-1 rounded ${previewDevice === 'tablet' ? 'bg-[#00ff9d] text-black' : 'text-gray-400 hover:text-white'}`}
+                              title="Tablet View (768px)"
+                            >
+                              <Tablet size={12} />
+                            </button>
+                            <button
+                              onClick={() => setPreviewDevice('mobile')}
+                              className={`p-1 rounded ${previewDevice === 'mobile' ? 'bg-[#00ff9d] text-black' : 'text-gray-400 hover:text-white'}`}
+                              title="Mobile View (375px)"
+                            >
+                              <Smartphone size={12} />
+                            </button>
+                          </div>
+                          <button
+                            onClick={() => setShowLiveConsole(v => !v)}
+                            className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] border transition-colors ${
+                              showLiveConsole
+                                ? 'bg-[#00ff9d]/20 border-[#00ff9d]/40 text-[#00ff9d]'
+                                : consoleLogs.some(l => l.type === 'error')
+                                ? 'bg-red-500/20 border-red-500/40 text-red-400'
+                                : 'border-[#333] text-gray-400 hover:text-white'
+                            }`}
+                            title="Toggle Runtime Console"
+                          >
+                            <Terminal size={11} />
+                            <span>Console{consoleLogs.length > 0 ? ` (${consoleLogs.length})` : ''}</span>
+                          </button>
+                          <button
+                            onClick={() => {
+                              const blob = new Blob([processedSrcDoc], { type: 'text/html;charset=utf-8' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = 'xer0byte-app.html';
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              URL.revokeObjectURL(url);
+                            }}
+                            className="p-1 hover:text-white transition-colors opacity-70 hover:opacity-100"
+                            title="Download Standalone HTML"
+                          >
+                            <Download size={13} />
+                          </button>
+                        </>
+                      )}
+                      <button 
+                        onClick={() => {
+                          if (canvasLiveWeb) {
+                            setConsoleLogs([]);
+                            setPreviewKey(k => k + 1);
+                          } else {
+                            setCanvasOutput('');
+                            setConsoleLogs([]);
+                          }
+                        }}
+                        className="p-1 hover:text-white transition-colors opacity-70 hover:opacity-100"
+                        title={canvasLiveWeb ? "Reload Live Preview" : "Clear Console"}
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                    </div>
                   </div>
                   <div className="flex-1 flex flex-col bg-[#0a0a0a] min-h-[100px] relative overflow-hidden">
                     {canvasLiveWeb ? (
-                      <iframe 
-                        title="Live Preview"
-                        srcDoc={processedSrcDoc}
-                        className="w-full h-full border-none bg-white font-sans"
-                        sandbox="allow-scripts allow-popups opacity-100"
-                      />
+                      <div className="flex-1 flex flex-col min-h-0">
+                        <div className={`flex-1 flex justify-center overflow-auto ${previewDevice === 'desktop' ? 'bg-white' : 'bg-[#121212] p-3'}`}>
+                          <iframe 
+                            key={previewKey}
+                            ref={sandboxIframeRef}
+                            title="Live Preview"
+                            srcDoc={processedSrcDoc}
+                            className={`h-full border-none bg-white font-sans transition-all duration-200 ${
+                              previewDevice === 'mobile'
+                                ? 'w-[375px] max-w-full rounded-xl shadow-2xl border border-[#333]'
+                                : previewDevice === 'tablet'
+                                ? 'w-[768px] max-w-full rounded-xl shadow-2xl border border-[#333]'
+                                : 'w-full'
+                            }`}
+                            sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                          />
+                        </div>
+                        {showLiveConsole && (
+                          <div className="h-44 border-t border-[#222] bg-[#080808] flex flex-col shrink-0">
+                            <div className="px-3 py-1 bg-[#111] border-b border-[#222] flex items-center justify-between text-[10px] font-mono">
+                              <span className="text-gray-400">RUNTIME CONSOLE</span>
+                              <div className="flex items-center gap-2">
+                                {consoleLogs.some(l => l.type === 'error') && (
+                                  <button
+                                    onClick={() => {
+                                      const errs = consoleLogs.filter(l => l.type === 'error').map(l => l.text).join('\n');
+                                      setShowIdeChat(true);
+                                      handleIdeSubmit(`Fix these runtime errors in the workspace:\n${errs}`);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-red-500/20 text-red-400 hover:bg-red-500/30 font-bold"
+                                  >
+                                    Fix Error with AI
+                                  </button>
+                                )}
+                                <button onClick={() => setConsoleLogs([])} className="text-gray-500 hover:text-white">Clear</button>
+                              </div>
+                            </div>
+                            <div className="flex-1 overflow-y-auto p-2 font-mono text-[11px] space-y-1">
+                              {consoleLogs.length === 0 ? (
+                                <span className="text-gray-600 italic">No console logs yet. Try running JS expressions below.</span>
+                              ) : (
+                                consoleLogs.map((log, idx) => (
+                                  <div key={idx} className={`flex gap-1.5 ${log.type === 'error' ? 'text-red-400' : log.type === 'warn' ? 'text-amber-300' : log.type === 'input' ? 'text-white' : 'text-[#00ff9d]'}`}>
+                                    <span className="opacity-40">{log.type === 'input' ? '$' : '>'}</span>
+                                    <span className="break-all whitespace-pre-wrap">{log.text}</span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                            <form onSubmit={handleConsoleSubmit} className="px-2 py-1.5 bg-[#0f0f0f] border-t border-[#222] flex items-center gap-2">
+                              <span className="text-[#00ff9d] text-xs font-mono">$</span>
+                              <input
+                                type="text"
+                                value={consoleInput}
+                                onChange={(e) => setConsoleInput(e.target.value)}
+                                placeholder="Evaluate JS in preview..."
+                                className="flex-1 bg-transparent text-xs font-mono text-[#00ff9d] outline-none placeholder:opacity-40"
+                              />
+                            </form>
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <div className="flex-1 flex flex-col min-h-0">
                         <div className="flex-1 p-4 font-mono text-[13px] leading-relaxed overflow-y-auto custom-scrollbar scroll-smooth space-y-1">
@@ -7337,12 +7651,12 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                              <span className="opacity-40 italic text-white/40 block">Neural terminal initialized. Output will appear here...</span>
                           )}
                           {canvasOutput && (
-                            <div className="text-[#00ff9d] mb-2">{canvasOutput}</div>
+                            <div className="text-[#00ff9d] mb-2 whitespace-pre-wrap">{canvasOutput}</div>
                           )}
                           {consoleLogs.map((log, idx) => (
-                            <div key={idx} className={`flex gap-2 ${log.type === 'input' ? 'text-white' : log.type === 'error' ? 'text-red-400' : 'text-[#00ff9d]'}`}>
+                            <div key={idx} className={`flex gap-2 ${log.type === 'input' ? 'text-white' : log.type === 'error' ? 'text-red-400' : log.type === 'warn' ? 'text-amber-300' : 'text-[#00ff9d]'}`}>
                               <span className="opacity-30">{log.type === 'input' ? '$' : '>'}</span>
-                              <span className="break-all">{log.text}</span>
+                              <span className="break-all whitespace-pre-wrap">{log.text}</span>
                             </div>
                           ))}
                         </div>
@@ -7355,9 +7669,8 @@ ${Object.keys(sessionAssets).length > 0 ? `7. ASSETS: You have access to images:
                             type="text" 
                             value={consoleInput}
                             onChange={(e) => setConsoleInput(e.target.value)}
-                            placeholder="Type neural command or input data..."
+                            placeholder="Type JS expression, 'help', or 'clear'..."
                             className="flex-1 bg-transparent text-[12px] md:text-[14px] font-mono text-[#00ff9d] outline-none px-1 py-1 placeholder:opacity-30"
-                            autoFocus
                           />
                           <div className="flex items-center gap-2 pr-1 opacity-0 group-focus-within:opacity-100 transition-opacity">
                             <span className="text-[10px] items-center gap-1.5 font-mono text-[#00ff9d]/40 hidden sm:block">Press Enter</span>

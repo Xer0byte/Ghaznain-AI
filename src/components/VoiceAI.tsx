@@ -70,8 +70,11 @@ const VoiceAI: React.FC<VoiceAIProps> = ({ theme, onClose, onError }) => {
     window.speechSynthesis.onvoiceschanged = loadVoices;
 
     return () => {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-        mediaRecorderRef.current.stop();
+      if (mediaRecorderRef.current) {
+        if (mediaRecorderRef.current.state === "recording") {
+          mediaRecorderRef.current.stop();
+        }
+        mediaRecorderRef.current.stream?.getTracks().forEach(track => track.stop());
       }
       window.speechSynthesis.cancel();
     };
@@ -201,6 +204,7 @@ const VoiceAI: React.FC<VoiceAIProps> = ({ theme, onClose, onError }) => {
 
         mediaRecorder.onstop = async () => {
           cancelAnimationFrame(animationFrameId);
+          stream.getTracks().forEach(track => track.stop());
           if (audioContext.state !== "closed") audioContext.close();
           if (!hasSpoken) { 
             setIsListening(false); 
@@ -211,7 +215,17 @@ const VoiceAI: React.FC<VoiceAIProps> = ({ theme, onClose, onError }) => {
           const reader = new FileReader();
           reader.readAsDataURL(audioBlob);
           reader.onloadend = async () => {
-            const base64Audio = (reader.result as string).split(',')[1];
+            if (!reader.result || typeof reader.result !== 'string') {
+              setStatus('idle');
+              setIsListening(false);
+              return;
+            }
+            const base64Audio = reader.result.split(',')[1] || '';
+            if (!base64Audio) {
+              setStatus('idle');
+              setIsListening(false);
+              return;
+            }
             setStatus('thinking');
             try {
               if (modeRef.current === 'interpreter') {
@@ -348,7 +362,6 @@ RESPONSE: (your response)`;
               isProcessingRef.current = false;
             }
           };
-          stream.getTracks().forEach(track => track.stop());
         };
 
         mediaRecorder.start();

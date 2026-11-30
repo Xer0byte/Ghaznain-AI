@@ -189,9 +189,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
       if (e.key === 'ArrowDown') {
         e.preventDefault();
+        if (allFilteredItems.length === 0) return;
         setActiveIndex(prev => (prev + 1) % allFilteredItems.length);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
+        if (allFilteredItems.length === 0) return;
         setActiveIndex(prev => (prev - 1 + allFilteredItems.length) % allFilteredItems.length);
       } else if (e.key === 'Enter') {
         e.preventDefault();

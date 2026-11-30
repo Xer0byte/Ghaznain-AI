@@ -6,6 +6,7 @@ interface DiffViewerModalProps {
   oldCode: string;
   newCode: string;
   originalPrompt: string;
+  fileSummary?: string;
   theme: 'dark' | 'light';
   onAccept: () => void;
   onReject: () => void;
@@ -16,19 +17,45 @@ export function DiffViewerModal({
   oldCode,
   newCode,
   originalPrompt,
+  fileSummary,
   theme,
   onAccept,
   onReject
 }: DiffViewerModalProps) {
-  if (!isOpen) return null;
-
   const diffLines = useMemo(() => {
-    const oldLines = oldCode.split('\n');
-    const newLines = newCode.split('\n');
-    
-    // Grid for LCS
+    if (!isOpen) return [];
+    const safeOld = typeof oldCode === 'string' ? oldCode : '';
+    const safeNew = typeof newCode === 'string' ? newCode : '';
+    const oldLines = safeOld.split('\n');
+    const newLines = safeNew.split('\n');
+
     const m = oldLines.length;
     const n = newLines.length;
+
+    // Fast fallback for very large files so O(m*n) LCS never freezes the UI thread
+    if (m * n > 350000) {
+      const fastDiff: {
+        type: 'normal' | 'added' | 'removed';
+        oldLine?: string;
+        newLine?: string;
+        oldNo?: number;
+        newNo?: number;
+      }[] = [];
+      const maxLen = Math.max(m, n);
+      for (let k = 0; k < maxLen; k++) {
+        const o = k < m ? oldLines[k] : undefined;
+        const nw = k < n ? newLines[k] : undefined;
+        if (o !== undefined && nw !== undefined && o === nw) {
+          fastDiff.push({ type: 'normal', oldLine: o, newLine: nw, oldNo: k + 1, newNo: k + 1 });
+        } else {
+          if (o !== undefined) fastDiff.push({ type: 'removed', oldLine: o, oldNo: k + 1 });
+          if (nw !== undefined) fastDiff.push({ type: 'added', newLine: nw, newNo: k + 1 });
+        }
+      }
+      return fastDiff;
+    }
+
+    // Grid for LCS
     const dp: number[][] = Array(m + 1).fill(0).map(() => Array(n + 1).fill(0));
     
     for (let i = 1; i <= m; i++) {
@@ -67,7 +94,9 @@ export function DiffViewerModal({
     }
     
     return diff;
-  }, [oldCode, newCode]);
+  }, [isOpen, oldCode, newCode]);
+
+  if (!isOpen) return null;
 
   const isDark = theme === 'dark';
 
@@ -85,9 +114,9 @@ export function DiffViewerModal({
         {/* Header */}
         <div className={`p-6 border-b flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0 ${isDark ? 'border-[#1a1a1a] bg-[#111]' : 'border-gray-200 bg-gray-50'}`}>
           <div className="flex-1 min-w-0">
-             <div className="flex items-center gap-2 mb-1">
+             <div className="flex flex-wrap items-center gap-2 mb-1">
                <span className="text-[10px] font-black uppercase tracking-widest text-[#00ff9d] bg-[#00ff9d]/10 px-2.5 py-1 rounded-full border border-[#00ff9d]/20">Code sandbox</span>
-               <span className="text-xs font-mono opacity-50">Proposed Overwrite Modification</span>
+               <span className="text-xs font-mono opacity-50">{fileSummary || 'Proposed Overwrite Modification'}</span>
              </div>
              <h2 className="text-lg md:text-xl font-bold truncate">Review Code Upgrades</h2>
              <p className="text-xs opacity-60 mt-1 font-mono italic max-w-3xl truncate-none whitespace-normal">Prompt: "{originalPrompt}"</p>

@@ -504,20 +504,28 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
 
     try {
       const selectedSources = sources.filter(s => s.selected).slice(0, 5); // Limit sources for context
+      let urlContextBlock = "";
+      const detectedUrls = extractUrlsFromText(userMsg, 3);
+      if (detectedUrls.length > 0) {
+        const fetchedUrls = await fetchWebUrlsData(detectedUrls);
+        urlContextBlock = formatWebUrlsForPrompt(fetchedUrls, { includeRawHtml: false, cloneMode: false });
+      }
+
       const context = selectedSources.length > 0 
-        ? `CONTEXT FROM SOURCES:\n${selectedSources.map(s => `--- SOURCE: ${s.title} ---\n${truncateText(s.content, 12000)}`).join('\n\n')}`
-        : "No specific sources selected. Answer based on general knowledge.";
+        ? `CONTEXT FROM SOURCES:\n${selectedSources.map(s => `--- SOURCE: ${s.title} ---\n${truncateText(s.content, 12000)}`).join('\n\n')}${urlContextBlock}`
+        : (urlContextBlock || "No specific sources selected. Answer based on general knowledge.");
 
       // Include recent chat history
       const formattedHistory = prepareCleanHistory(messages.map(m => ({ ...m, text: m.content })), 15, 600000);
 
       const stream = await generateContentStreamWithRetry({
         model: "gemini-4-hydrogen",
-        systemInstruction: `Answer the question strictly using the provided context. If the answer is found in the context, cite the source name in brackets like [Source Title]. If the answer is not in the context, clearly state that the information is not available in the provided sources, then offer a general explanation if possible.\n\n${context}`,
+        systemInstruction: `Answer the question using the provided context and any fetched live link data. If the answer is found in the context, cite the source name in brackets like [Source Title]. If the answer is not in the context, clearly state that, then offer a helpful explanation.\n\n${context}`,
         contents: [
           ...formattedHistory,
           { role: 'user', parts: [{ text: userMsg }] }
-        ]
+        ],
+        tools: detectedUrls.length > 0 ? [{ urlContext: {} }] : undefined,
       });
 
       setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
@@ -577,6 +585,9 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
 
       const script = scriptResponse.text || notebookSummary || "Please add more sources to generate a full overview.";
       const url = await generateTTS(script.substring(0, 2000));
+      if (audioUrl && audioUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(audioUrl);
+      }
       setAudioUrl(url);
 
       if (audioRef.current) {

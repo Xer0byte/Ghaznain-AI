@@ -28,9 +28,9 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'name']) &&
              data.email is string && data.email.size() <= 200 &&
              data.name is string && data.name.size() <= 100 &&
-             (!data.keys().contains('role') || data.role is string) &&
-             (!data.keys().contains('plan') || data.plan is string) &&
-             (!data.keys().contains('password') || data.password is string || data.password == null);
+             (!('role' in data) || data.role is string) &&
+             (!('plan' in data) || data.plan is string) &&
+             (!('password' in data) || data.password is string || data.password == null);
     }
 
     function isValidConversation(data) {

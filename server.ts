@@ -122,6 +122,50 @@ function buildSafeConfig(body: any, currentModel: string, stripTools = false) {
   return config;
 }
 
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+function extractGroundingSources(candidate: any): GroundingSource[] {
+  const chunks = candidate?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const sources: GroundingSource[] = [];
+  for (const chunk of chunks) {
+    const uri = chunk?.web?.uri || chunk?.maps?.uri;
+    const title = chunk?.web?.title || chunk?.maps?.title || uri;
+    if (uri && typeof uri === "string" && !seen.has(uri)) {
+      seen.add(uri);
+      sources.push({ title: String(title || uri), uri });
+    }
+  }
+  return sources;
+}
+
+function formatGeminiError(err: any): string {
+  let msg = err?.message || "AI generation failed";
+  for (let depth = 0; depth < 3; depth++) {
+    if (typeof msg === "string" && msg.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(msg);
+        if (parsed?.error?.message) {
+          msg = parsed.error.message;
+          continue;
+        }
+        if (parsed?.message) {
+          msg = parsed.message;
+          continue;
+        }
+      } catch {
+        break;
+      }
+    }
+    break;
+  }
+  return String(msg || "AI generation failed");
+}
+
 // --- Safe External URL Validation & Extraction ---
 function isPrivateIpAddress(ip: string): boolean {
   const cleanIp = ip.toLowerCase().replace(/^\[|\]$/g, "");
@@ -485,13 +529,19 @@ app.post("/api/gemini/stream", async (req, res) => {
         config: requestConfig,
       });
 
+      const sourceMap = new Map<string, GroundingSource>();
       for await (const chunk of stream) {
         const text = chunk.text ?? "";
         if (text) {
           res.write(JSON.stringify({ text }) + "\n");
         }
+        const chunkSources = extractGroundingSources(chunk.candidates?.[0]);
+        for (const s of chunkSources) {
+          if (!sourceMap.has(s.uri)) sourceMap.set(s.uri, s);
+        }
       }
-      res.write(JSON.stringify({ done: true, modelUsed: currentModel }) + "\n");
+      const sources = Array.from(sourceMap.values());
+      res.write(JSON.stringify({ done: true, modelUsed: currentModel, ...(sources.length > 0 ? { sources } : {}) }) + "\n");
       res.end();
       return;
     } catch (error: any) {
@@ -519,6 +569,9 @@ app.post("/api/gemini/stream", async (req, res) => {
         msg.includes("400");
 
       if (shouldFallback && i < maxRetries - 1) {
+        if (i >= maxRetries - 2 && !stripTools) {
+          stripTools = true;
+        }
         currentModel = getNextFallbackModel(currentModel);
         await new Promise((r) => setTimeout(r, 250));
         continue;
@@ -531,7 +584,7 @@ app.post("/api/gemini/stream", async (req, res) => {
     }
   }
 
-  const errMsg = lastError?.message || "AI stream generation failed";
+  const errMsg = formatGeminiError(lastError);
   res.write(JSON.stringify({ error: errMsg }) + "\n");
   res.end();
 });
@@ -553,10 +606,12 @@ app.post("/api/gemini/generate", async (req, res) => {
       });
 
       const inlineAudio = response.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData?.data)?.inlineData;
+      const sources = extractGroundingSources(response.candidates?.[0]);
       res.json({
         text: response.text || "",
         modelUsed: currentModel,
         inlineData: inlineAudio || null,
+        ...(sources.length > 0 ? { sources } : {}),
       });
       return;
     } catch (error: any) {
@@ -583,6 +638,9 @@ app.post("/api/gemini/generate", async (req, res) => {
         msg.includes("PERMISSION_DENIED");
 
       if (shouldFallback && i < maxRetries - 1) {
+        if (i >= maxRetries - 2 && !stripTools) {
+          stripTools = true;
+        }
         currentModel = getNextFallbackModel(currentModel);
         await new Promise((r) => setTimeout(r, 250));
         continue;
@@ -595,7 +653,7 @@ app.post("/api/gemini/generate", async (req, res) => {
     }
   }
 
-  res.status(500).json({ error: lastError?.message || "AI generation failed" });
+  res.status(500).json({ error: formatGeminiError(lastError) });
 });
 
 app.post("/api/gemini/image", async (req, res) => {

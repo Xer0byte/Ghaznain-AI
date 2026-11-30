@@ -58,8 +58,11 @@ export async function generateContentStreamWithRetry(config: any) {
           if (parsed.error) {
             throw new Error(parsed.error);
           }
-          if (parsed.text) {
-            yield { text: parsed.text };
+          if (parsed.text || (Array.isArray(parsed.sources) && parsed.sources.length > 0)) {
+            yield {
+              ...(parsed.text ? { text: parsed.text } : {}),
+              ...(Array.isArray(parsed.sources) ? { sources: parsed.sources } : {}),
+            };
           }
         } catch (e: any) {
           if (e?.message && !e.message.includes("JSON")) {
@@ -72,7 +75,12 @@ export async function generateContentStreamWithRetry(config: any) {
       try {
         const parsed = JSON.parse(buffer.trim());
         if (parsed.error) throw new Error(parsed.error);
-        if (parsed.text) yield { text: parsed.text };
+        if (parsed.text || (Array.isArray(parsed.sources) && parsed.sources.length > 0)) {
+          yield {
+            ...(parsed.text ? { text: parsed.text } : {}),
+            ...(Array.isArray(parsed.sources) ? { sources: parsed.sources } : {}),
+          };
+        }
       } catch {
         // Ignore trailing partial
       }
@@ -107,6 +115,7 @@ export async function generateContentWithRetry(config: any) {
   return {
     text: data.text || "",
     modelUsed: data.modelUsed,
+    sources: Array.isArray(data.sources) ? data.sources : [],
     candidates: data.inlineData
       ? [{ content: { parts: [{ inlineData: data.inlineData }] } }]
       : undefined,

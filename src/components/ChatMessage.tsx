@@ -4,8 +4,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus, prism } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { Copy, Share, Volume2, ThumbsUp, ThumbsDown, RefreshCw, Play, PenTool, CheckCircle, Edit2, Download, FolderArchive, File as FileIcon, Brain, ChevronDown, ChevronRight } from 'lucide-react';
+import { Copy, Share, Volume2, VolumeX, ThumbsUp, ThumbsDown, RefreshCw, Play, PenTool, CheckCircle, Edit2, Download, FolderArchive, File as FileIcon, Brain, ChevronDown, ChevronRight, Globe, ExternalLink, Eye, X } from 'lucide-react';
 import { copyToClipboard, extractFilesFromMarkdown, downloadProjectAsZip } from '../lib/utils';
+import { buildSandboxPreviewHtml, parseSandboxFileBlocks } from '../lib/sandbox';
 import JSZip from 'jszip';
 import { DataVisualizer } from './DataVisualizer';
 
@@ -84,6 +85,7 @@ interface ChatMessageProps {
   setCanvasActiveProjectId: (id: string | null) => void;
   setView: (view: any) => void;
   setModals: (modals: any) => void;
+  onOpenInSandbox?: (payload: { files?: { name: string; content: string }[]; language: string; content: string }) => void;
   handleEdit?: (index: number) => void;
   onRetry?: (index: number) => void;
   isThinking?: boolean;
@@ -206,16 +208,43 @@ const MemoizedMarkdown = React.memo(({ content, theme }: { content: string; them
 const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(({ 
   msg, i, messagesLength, theme, user, copyToClipboard, 
   setAlertModal, setInputText, setCanvasLanguage, setCanvasContent, 
-  setCanvasActiveProjectId, setView, setModals, handleEdit, onRetry, compact = false
+  setCanvasActiveProjectId, setView, setModals, onOpenInSandbox, handleEdit, onRetry, compact = false
 }, ref) => {
   const isAI = msg.role === 'ai';
   const [isZipping, setIsZipping] = useState(false);
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showArtifactPreview, setShowArtifactPreview] = useState(false);
   
   const extractedFiles = useMemo(() => {
     if (!isAI || !msg.text) return [];
-    return extractFilesFromMarkdown(msg.text);
+    const fenced = extractFilesFromMarkdown(msg.text);
+    if (fenced.length > 0) return fenced;
+    const sandboxBlocks = parseSandboxFileBlocks(msg.text);
+    return sandboxBlocks.map((b) => ({ path: b.name, content: b.content }));
   }, [isAI, msg.text]);
+
+  const webArtifactHtml = useMemo(() => {
+    if (!isAI || !msg.text) return null;
+    if (extractedFiles.some((f) => /\.(html?|svg)$/i.test(f.path))) {
+      return buildSandboxPreviewHtml({
+        ideFiles: extractedFiles.map((f) => ({ name: f.path, content: f.content })),
+        activeContent: extractedFiles[0]?.content || '',
+        canvasLanguage: 'html',
+        sessionAssets: {},
+      });
+    }
+    const htmlFence = msg.text.match(/```(?:html|xml|svg)\s*\r?\n([\s\S]*?)```/i);
+    if (htmlFence && htmlFence[1] && /<(?:!doctype|html|body|div|section|svg|canvas|main)\b/i.test(htmlFence[1])) {
+      return buildSandboxPreviewHtml({
+        ideFiles: [{ name: 'index.html', content: htmlFence[1].trim() }],
+        activeContent: htmlFence[1].trim(),
+        canvasLanguage: 'html',
+        sessionAssets: {},
+      });
+    }
+    return null;
+  }, [isAI, msg.text, extractedFiles]);
   
   const showDownloadButton = useMemo(() => {
     return isAI && extractedFiles.length > 0;
@@ -224,8 +253,12 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
   const { thinkingProcess, displayMessageText } = useMemo(() => {
     if (!msg.text) return { thinkingProcess: "", displayMessageText: "" };
     let text = msg.text.replace(/\[ALLOW_ZIP_DOWNLOAD\]/g, '').trim();
-    // Strip multi-file workspace web blocks so they don't clutter the chat
-    text = text.replace(/\[FILE:\s*([\w.-]+)\]\n([\s\S]*?)(?=\n\[FILE:|$)/gi, '');
+    // Strip fenced [FILE: path/to/file] blocks cleanly so trailing prose isn't swallowed
+    text = text.replace(/\[FILE:\s*[^\]]+\]\s*\r?\n```[a-z0-9#+\-._]*\r?\n[\s\S]*?```/gi, '');
+    // In compact sandbox chat mode, also strip raw unfenced [FILE: ...] workspace dumps
+    if (compact) {
+      text = text.replace(/^\[FILE:\s*[^\]]+\][ \t]*\r?\n[\s\S]*?(?=\n\[FILE:|$)/gim, '');
+    }
     
     let thinking = "";
     const thoughtMatch = text.match(/<(?:thought|thinking)>([\s\S]*?)<\/(?:thought|thinking)>/i);
@@ -236,7 +269,7 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
     
     if (!text.trim() && msg.role === 'ai') return { thinkingProcess: thinking, displayMessageText: "_Workspace updated._" };
     return { thinkingProcess: thinking, displayMessageText: text.trim() };
-  }, [msg.text, msg.role]);
+  }, [msg.text, msg.role, compact]);
 
   const parsedTables = useMemo(() => {
     if (!isAI || !displayMessageText) return [];
@@ -448,6 +481,35 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                 </div>
               )}
 
+              {/* Grounded Web & URL Sources */}
+              {Array.isArray(msg.sources) && msg.sources.length > 0 && (
+                <div className={`not-prose mt-4 pt-3 border-t ${theme === 'dark' ? 'border-white/10' : 'border-gray-200'}`}>
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider opacity-60 mb-2">
+                    <Globe size={11} className="text-[#00ff9d]" />
+                    <span>Verified Sources ({msg.sources.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.sources.slice(0, 8).map((src: { title: string; uri: string }, sIdx: number) => (
+                      <a
+                        key={sIdx}
+                        href={src.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all max-w-[240px] ${
+                          theme === 'dark'
+                            ? 'bg-white/5 border-white/10 text-gray-200 hover:border-[#00ff9d]/50 hover:text-[#00ff9d]'
+                            : 'bg-gray-50 border-gray-200 text-gray-700 hover:border-black hover:text-black'
+                        }`}
+                        title={src.uri}
+                      >
+                        <span className="truncate">{src.title || src.uri}</span>
+                        <ExternalLink size={10} className="shrink-0 opacity-60" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* AI Message Actions */}
               <div className="flex flex-wrap items-center gap-2 mt-6 transition-all duration-200 border-t border-inherit pt-4">
                 <button 
@@ -492,17 +554,29 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                 </button>
                 <button 
                   onClick={() => {
-                    const utterance = new SpeechSynthesisUtterance(msg.text);
+                    if (isSpeaking) {
+                      window.speechSynthesis.cancel();
+                      setIsSpeaking(false);
+                      return;
+                    }
+                    window.speechSynthesis.cancel();
+                    const cleanSpoken = (displayMessageText || msg.text || '').replace(/```[\s\S]*?```/g, ' code block ').replace(/[*#_`~>]/g, '');
+                    const utterance = new SpeechSynthesisUtterance(cleanSpoken);
+                    utterance.onend = () => setIsSpeaking(false);
+                    utterance.onerror = () => setIsSpeaking(false);
+                    setIsSpeaking(true);
                     window.speechSynthesis.speak(utterance);
                   }} 
                   className={`p-2 rounded-xl text-xs flex items-center justify-center shadow-sm transition-all active:scale-95 border ${
-                    theme === 'dark' 
-                      ? 'bg-[#151515] text-[#ccc] border-[#222] hover:bg-[#222] hover:text-[#00ff9d]' 
-                      : 'bg-[#fafafa] text-[#444] border-[#eee] hover:bg-[#eee] hover:text-black'
+                    isSpeaking
+                      ? 'bg-[#00ff9d]/20 text-[#00ff9d] border-[#00ff9d]/40'
+                      : theme === 'dark' 
+                        ? 'bg-[#151515] text-[#ccc] border-[#222] hover:bg-[#222] hover:text-[#00ff9d]' 
+                        : 'bg-[#fafafa] text-[#444] border-[#eee] hover:bg-[#eee] hover:text-black'
                   }`} 
-                  title="Speak"
+                  title={isSpeaking ? "Stop Speaking" : "Speak"}
                 >
-                  <Volume2 size={12} />
+                  {isSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
                 </button>
                 <div className={`h-4 w-[1px] ${theme === 'dark' ? 'bg-white/10' : 'bg-gray-200'} mx-0.5`}></div>
                 <button className={`p-2 rounded-xl text-xs transition-colors border ${theme === 'dark' ? 'bg-[#151515]/40 text-[#555] border-[#222] hover:text-[#aaa]' : 'bg-[#fafafa]/40 text-gray-400 border-[#eee] hover:text-gray-800'}`} title="Helpful">
@@ -530,7 +604,20 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                     <RefreshCw size={12} /> <span>Retry</span>
                   </button>
                 )}
-                {msg.text.length > 200 && (
+                {webArtifactHtml && !compact && (
+                  <button
+                    onClick={() => setShowArtifactPreview(true)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all active:scale-95 border ${
+                      theme === 'dark'
+                        ? 'bg-[#00ff9d]/15 text-[#00ff9d] border-[#00ff9d]/30 hover:bg-[#00ff9d]/25'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                    title="Instant Live Web Artifact Preview"
+                  >
+                    <Eye size={13} /> <span>Live UI</span>
+                  </button>
+                )}
+                {(msg.text.length > 150 || extractedFiles.length > 0) && !compact && (
                   <button onClick={() => {
                     if (!user) { setModals((prev: any) => ({...prev, signIn: true})); return; }
                     const hasProAccess = user.role === 'admin' || user.plan === 'pro' || user.plan === 'business_pro';
@@ -538,12 +625,32 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                       setModals((prev: any) => ({ ...prev, upgradePro: true }));
                       return;
                     }
+
+                    if (extractedFiles.length > 0) {
+                      const sandboxFiles = extractedFiles.map((f: any) => ({ name: f.path, content: f.content }));
+                      const primaryHtml = sandboxFiles.find((f) => f.name.toLowerCase().endsWith('.html')) || sandboxFiles[0];
+                      const detectedLang = sandboxFiles.some((f) => /\.(html|css|js)$/i.test(f.name)) ? 'web' : 'python';
+                      if (onOpenInSandbox) {
+                        onOpenInSandbox({
+                          files: sandboxFiles,
+                          language: detectedLang,
+                          content: primaryHtml.content,
+                        });
+                      } else {
+                        setCanvasLanguage(detectedLang);
+                        setCanvasContent(primaryHtml.content);
+                        setCanvasActiveProjectId(null);
+                        setView('ide');
+                      }
+                      return;
+                    }
+
                     let content = msg.text;
                     let lang = 'python';
                     const codeMatch = content.match(/```([a-z0-9#\-\+]+)?\n([\s\S]*?)```/i);
                     if (codeMatch && codeMatch.length > 2) {
                       lang = (codeMatch[1] || 'python').toLowerCase();
-                      const supportedLangs = ['html', 'javascript', 'typescript', 'python', 'java', 'csharp', 'php', 'ruby', 'go', 'swift', 'kotlin', 'dart', 'elixir', 'erlang', 'c', 'cpp', 'rust', 'zig', 'nim', 'd', 'ada', 'assembly', 'r', 'julia', 'sql', 'prolog', 'lisp', 'haskell', 'clojure', 'scala', 'ocaml', 'fsharp', 'bash', 'basic', 'cobol', 'crystal', 'fortran', 'groovy', 'lua', 'pascal', 'perl', 'brainfuck'];
+                      const supportedLangs = ['html', 'web', 'javascript', 'typescript', 'python', 'java', 'csharp', 'php', 'ruby', 'go', 'swift', 'kotlin', 'dart', 'elixir', 'erlang', 'c', 'cpp', 'rust', 'zig', 'nim', 'd', 'ada', 'assembly', 'r', 'julia', 'sql', 'prolog', 'lisp', 'haskell', 'clojure', 'scala', 'ocaml', 'fsharp', 'bash', 'basic', 'cobol', 'crystal', 'fortran', 'groovy', 'lua', 'pascal', 'perl', 'brainfuck'];
                       if (!supportedLangs.includes(lang)) {
                         if (lang === 'js' || lang === 'jsx') lang = 'javascript';
                         else if (lang === 'ts' || lang === 'tsx') lang = 'typescript';
@@ -553,20 +660,58 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                         else if (lang === 'sh') lang = 'bash';
                         else lang = 'python';
                       }
-                      content = content.match(/```[\s\S]*?```/g)?.map(block => block.replace(/```[a-z0-9#\-\+]*\n/i, '').replace(/```$/, '')).join('\n\n') || content;
+                      content = content.match(/```[\s\S]*?```/g)?.map((block: string) => block.replace(/```[a-z0-9#\-\+]*\n/i, '').replace(/```$/, '')).join('\n\n') || content;
                     } else {
                       const codeMatchGeneral = content.match(/```[\s\S]*?```/g);
-                      if (codeMatchGeneral) content = codeMatchGeneral.map(block => block.replace(/```[a-z0-9#\-\+]*\n/i, '').replace(/```$/, '')).join('\n\n');
+                      if (codeMatchGeneral) content = codeMatchGeneral.map((block: string) => block.replace(/```[a-z0-9#\-\+]*\n/i, '').replace(/```$/, '')).join('\n\n');
                     }
-                    setCanvasLanguage(lang);
-                    setCanvasContent(content);
-                    setCanvasActiveProjectId(null);
-                    setView('ide');
+
+                    if (onOpenInSandbox) {
+                      onOpenInSandbox({
+                        files: lang === 'html' || lang === 'web' ? [{ name: 'index.html', content }] : undefined,
+                        language: lang,
+                        content,
+                      });
+                    } else {
+                      setCanvasLanguage(lang);
+                      setCanvasContent(content);
+                      setCanvasActiveProjectId(null);
+                      setView('ide');
+                    }
                   }} className={`px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-all active:scale-95 ${theme === 'dark' ? 'bg-white text-black hover:bg-[#00ff9d]' : 'bg-black text-white hover:bg-gray-800'}`} title="Open in Sandbox">
-                    <Play size={13} /> <span>Preview</span>
+                    <Play size={13} /> <span>Open in Sandbox</span>
                   </button>
                 )}
               </div>
+
+              {showArtifactPreview && webArtifactHtml && (
+                <div
+                  className="not-prose fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+                  onClick={(e) => { if (e.target === e.currentTarget) setShowArtifactPreview(false); }}
+                >
+                  <div className={`w-full max-w-5xl h-[85vh] rounded-2xl border overflow-hidden flex flex-col shadow-2xl ${theme === 'dark' ? 'bg-[#0a0a0a] border-[#222]' : 'bg-white border-gray-200'}`}>
+                    <div className={`px-4 py-3 border-b flex items-center justify-between ${theme === 'dark' ? 'bg-[#111] border-[#222] text-white' : 'bg-gray-50 border-gray-200 text-black'}`}>
+                      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+                        <Eye size={14} className="text-[#00ff9d]" />
+                        <span>Live Artifact Preview</span>
+                      </div>
+                      <button
+                        onClick={() => setShowArtifactPreview(false)}
+                        className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                        title="Close Preview"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                    <iframe
+                      title="Chat Artifact Preview"
+                      srcDoc={webArtifactHtml}
+                      sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                      className="flex-1 w-full h-full border-none bg-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             null
