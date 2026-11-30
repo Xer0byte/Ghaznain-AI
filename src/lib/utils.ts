@@ -371,38 +371,61 @@ export const estimateTokens = (contents: any[]): number => {
  * We want to keep more history but prune very old messages or very large past code blocks.
  */
 export const prepareCleanHistory = (messages: any[], maxHistory: number = 200, maxTokensTotal: number = 2000000) => {
-  // Take last N messages
-  const recentMessages = messages.slice(-maxHistory);
-  const history = [];
-  
-  // We process from newest to oldest to preserve context, but we will return it in correct order
+  const recentMessages = (messages || []).slice(-maxHistory);
+  const rawHistory: Array<{ role: 'user' | 'model'; parts: any[] }> = [];
   let currentEstimatedTokens = 0;
-  
+
   for (let i = recentMessages.length - 1; i >= 0; i--) {
     const msg = recentMessages[i];
-    let text = msg.text || "";
-    
-    // No truncation. The user requested complete, unlimited text and code.
+    if (!msg) continue;
+
+    const msgIdStr = msg.id ? String(msg.id) : "";
+    if (msgIdStr.endsWith("-url-fetch") || msgIdStr.endsWith("-ai-error") || msgIdStr.endsWith("-ai-streaming")) {
+      continue;
+    }
+
+    let text = typeof msg.text === "string" ? msg.text : "";
+    if (msg.role === "user" && text.startsWith("[SANDBOX]")) {
+      text = text.replace(/^\[SANDBOX\]\s*/i, "");
+    }
+
+    const trimmed = text.trim();
+    const isTransientPlaceholder =
+      trimmed === "..." ||
+      trimmed === "Synthesizing workspace code..." ||
+      trimmed.startsWith("Reading data from ") ||
+      trimmed.startsWith("Reading live website data from ") ||
+      trimmed.startsWith("Error:") ||
+      trimmed.startsWith("Oops!");
+
+    if (isTransientPlaceholder) {
+      continue;
+    }
+
+    const hasAttachments = msg.role === 'user' && i >= recentMessages.length - 4 && Array.isArray(msg.files) && msg.files.length > 0;
+    if (!trimmed && !hasAttachments) {
+      continue;
+    }
+
     const tokens = Math.ceil(text.length / 4);
     if (currentEstimatedTokens + tokens > maxTokensTotal) {
-      break; // Stop adding older messages if we're near the limit
+      break;
     }
-    
-    currentEstimatedTokens += tokens;
-    
-    const parts: any[] = [{ text }];
 
-    // PRESERVE RECENT FILES: If the message had files and it's within the last 4 messages, preserve them
-    if (msg.role === 'user' && i >= recentMessages.length - 4 && msg.files && msg.files.length > 0) {
+    currentEstimatedTokens += tokens;
+
+    const parts: any[] = trimmed ? [{ text }] : [];
+
+    if (hasAttachments) {
       msg.files.forEach((file: any) => {
-        if (file.data) {
+        if (file?.data) {
           const fileData = file.data.includes(',') ? file.data.split(',')[1] : file.data;
           const MAX_HISTORY_FILE_BYTES = 100 * 1024 * 1024;
-          if (fileData.length < MAX_HISTORY_FILE_BYTES) {
+          if (fileData && fileData.length < MAX_HISTORY_FILE_BYTES) {
             parts.push({
               inlineData: {
                 data: fileData,
-                mimeType: getGeminiCompatibleMimeType(file.mimeType)
+                mimeType: getGeminiCompatibleMimeType(file.mimeType || 'text/plain')
               }
             });
             currentEstimatedTokens += Math.ceil(fileData.length / 4);
@@ -411,13 +434,26 @@ export const prepareCleanHistory = (messages: any[], maxHistory: number = 200, m
       });
     }
 
-    history.unshift({
+    if (parts.length === 0) continue;
+
+    rawHistory.unshift({
       role: msg.role === 'user' ? 'user' : 'model',
       parts
     });
   }
 
-  return history;
+  // Merge consecutive messages sharing the same role to satisfy strict alternating-role requirements
+  const mergedHistory: Array<{ role: 'user' | 'model'; parts: any[] }> = [];
+  for (const item of rawHistory) {
+    const prev = mergedHistory[mergedHistory.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.parts.push(...item.parts);
+    } else {
+      mergedHistory.push({ role: item.role, parts: [...item.parts] });
+    }
+  }
+
+  return mergedHistory;
 };
 
 

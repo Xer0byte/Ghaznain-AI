@@ -16,18 +16,41 @@ export function normalizeSandboxFilePath(rawPath: string): string {
     .replace(/\\/g, '/');
 }
 
-function stripOuterCodeFence(rawContent: string): string {
+function stripOuterCodeFence(rawContent: string, fileName?: string): string {
   let cleaned = rawContent.replace(/\[ALLOW_ZIP_DOWNLOAD\]/gi, '').trim();
+
+  // Case 1: Content is strictly or predominantly wrapped in a fenced markdown block (possibly with leading/trailing notes)
+  const embeddedFenceMatch = cleaned.match(/^[^\n`]{0,180}\r?\n?```[a-z0-9#+\-._]*[ \t]*\r?\n([\s\S]*?)\r?\n?```[\s\S]*$/i);
+  if (embeddedFenceMatch && embeddedFenceMatch[1]?.trim()) {
+    return embeddedFenceMatch[1].trim();
+  }
+
   const singleFenceMatch = cleaned.match(/^```[a-z0-9#+\-._]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i);
   if (singleFenceMatch) {
-    cleaned = singleFenceMatch[1].trim();
+    return singleFenceMatch[1].trim();
   }
+
+  // Case 2: Unfenced HTML block with trailing markdown notes after </html>
+  if (fileName && /\.html?$/i.test(fileName)) {
+    const htmlCloseIdx = cleaned.search(/<\/html>/i);
+    if (htmlCloseIdx !== -1) {
+      return cleaned.slice(0, htmlCloseIdx + 7).trim();
+    }
+  }
+
+  // Case 3: Unfenced code block followed by Markdown horizontal rule or commentary heading
+  const trailingCommentaryMatch = cleaned.match(/\r?\n---\s*\r?\n(?:###|\*\*|Here(?:'s| is)|Summary|Changes|Notes|What changed)/i);
+  if (trailingCommentaryMatch && trailingCommentaryMatch.index !== undefined) {
+    return cleaned.slice(0, trailingCommentaryMatch.index).trim();
+  }
+
   return cleaned;
 }
 
 /**
  * Extracts multi-file blocks formatted with [FILE: path/to/file.ext] markers.
- * Handles both raw content after the header and markdown-fenced blocks inside each marker.
+ * Handles both raw content after the header and markdown-fenced blocks inside each marker,
+ * while discarding trailing prose commentary.
  */
 export function parseSandboxFileBlocks(aiText: string): SandboxFile[] {
   if (!aiText) return [];
@@ -54,7 +77,7 @@ export function parseSandboxFileBlocks(aiText: string): SandboxFile[] {
     const start = matches[i].headerEnd;
     const end = i + 1 < matches.length ? matches[i + 1].headerStart : aiText.length;
     const rawSlice = aiText.slice(start, end);
-    const cleaned = stripOuterCodeFence(rawSlice);
+    const cleaned = stripOuterCodeFence(rawSlice, matches[i].name);
     fileMap.set(matches[i].name, cleaned);
   }
 
@@ -137,7 +160,12 @@ export function mergeSandboxFiles(
     merged.find((f) => f.name.toLowerCase().endsWith('.html'));
 
   const matchingActive = merged.find((f) => f.name === activeFile);
-  const chosen = indexFile || matchingActive || merged[0];
+  const firstIncomingInMerged = merged.find((f) => f.name === normalizedIncoming[0]?.name);
+  const incomingTouchedActive = normalizedIncoming.some((f) => f.name === activeFile);
+
+  const chosen = incomingHasIndex
+    ? (incomingTouchedActive && matchingActive ? matchingActive : indexFile || firstIncomingInMerged || merged[0])
+    : (firstIncomingInMerged || matchingActive || indexFile || merged[0]);
 
   return {
     files: merged,

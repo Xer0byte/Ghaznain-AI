@@ -22,68 +22,123 @@ export async function generateContentStreamWithRetry(config: any) {
     throw new Error("Context window full (approx. 2M tokens). Please start a new conversation or remove some large attached files.");
   }
 
-  const response = await fetch("/api/gemini/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: config.model || "gemini-4-hydrogen",
-      contents: config.contents,
-      systemInstruction: config.systemInstruction || config.config?.systemInstruction,
-      tools: config.tools || config.config?.tools,
-      thinkingConfig: config.thinkingConfig || config.config?.thinkingConfig,
-    }),
-  });
-
-  if (!response.ok || !response.body) {
-    const errBody = await response.text();
-    throw new Error(errBody || `AI Stream Error (${response.status})`);
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const payload = {
+    model: config.model || "gemini-4-hydrogen",
+    contents: config.contents,
+    systemInstruction: config.systemInstruction || config.config?.systemInstruction,
+    tools: config.tools || config.config?.tools,
+    thinkingConfig: config.thinkingConfig || config.config?.thinkingConfig,
+  };
 
   async function* streamGenerator() {
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+    let yieldedAnyText = false;
+    let streamError: Error | null = null;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 95000);
+
+    try {
+      const response = await fetch("/api/gemini/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      if (!response.ok || !response.body) {
+        const errBody = await response.text().catch(() => "");
+        let parsedMsg = errBody;
         try {
-          const parsed = JSON.parse(trimmed);
-          if (parsed.error) {
-            throw new Error(parsed.error);
-          }
-          if (parsed.text || (Array.isArray(parsed.sources) && parsed.sources.length > 0)) {
-            yield {
-              ...(parsed.text ? { text: parsed.text } : {}),
-              ...(Array.isArray(parsed.sources) ? { sources: parsed.sources } : {}),
-            };
-          }
-        } catch (e: any) {
-          if (e?.message && !e.message.includes("JSON")) {
-            throw e;
-          }
+          const parsed = JSON.parse(errBody);
+          if (parsed?.error) parsedMsg = parsed.error;
+        } catch {
+          // Keep raw response text
         }
+        throw new Error(parsedMsg || `AI Stream Error (${response.status})`);
       }
-    }
-    if (buffer.trim()) {
-      try {
-        const parsed = JSON.parse(buffer.trim());
-        if (parsed.error) throw new Error(parsed.error);
-        if (parsed.text || (Array.isArray(parsed.sources) && parsed.sources.length > 0)) {
-          yield {
-            ...(parsed.text ? { text: parsed.text } : {}),
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      const parseNdjsonLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return null;
+        let parsed: any;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          return null;
+        }
+        if (parsed?.error) {
+          throw new Error(String(parsed.error));
+        }
+        if (parsed?.text || (Array.isArray(parsed?.sources) && parsed.sources.length > 0)) {
+          return {
+            ...(parsed.text ? { text: String(parsed.text) } : {}),
             ...(Array.isArray(parsed.sources) ? { sources: parsed.sources } : {}),
           };
         }
-      } catch {
-        // Ignore trailing partial
+        return null;
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          const item = parseNdjsonLine(line);
+          if (item) {
+            if (item.text) yieldedAnyText = true;
+            yield item;
+          }
+        }
       }
+
+      if (buffer.trim()) {
+        const item = parseNdjsonLine(buffer);
+        if (item) {
+          if (item.text) yieldedAnyText = true;
+          yield item;
+        }
+      }
+    } catch (err: any) {
+      streamError =
+        err?.name === "AbortError"
+          ? new Error("AI request timed out while waiting for response.")
+          : err instanceof Error
+          ? err
+          : new Error(String(err || "Stream connection interrupted"));
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    // Automatic non-streaming fallback if stream failed or finished empty before yielding any text
+    if (!yieldedAnyText) {
+      try {
+        const fallbackResult = await generateContentWithRetry(config);
+        if (fallbackResult.text) {
+          yield {
+            text: fallbackResult.text,
+            ...(Array.isArray(fallbackResult.sources) && fallbackResult.sources.length > 0
+              ? { sources: fallbackResult.sources }
+              : {}),
+          };
+          return;
+        }
+      } catch (fallbackErr: any) {
+        throw fallbackErr instanceof Error ? fallbackErr : streamError || new Error("AI generation failed.");
+      }
+
+      if (streamError) {
+        throw streamError;
+      }
+      throw new Error("AI returned an empty response. Please try again.");
+    } else if (streamError) {
+      // Partial text was already streamed; log warning rather than erasing streamed content
+      console.warn("Stream ended after partial output:", streamError.message);
     }
   }
 
@@ -91,35 +146,58 @@ export async function generateContentStreamWithRetry(config: any) {
 }
 
 export async function generateContentWithRetry(config: any) {
-  logContextSize(config);
-
-  const response = await fetch("/api/gemini/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: config.model || "gemini-4-hydrogen",
-      contents: config.contents,
-      systemInstruction: config.systemInstruction || config.config?.systemInstruction,
-      tools: config.tools || config.config?.tools,
-      thinkingConfig: config.thinkingConfig || config.config?.thinkingConfig,
-      responseMimeType: config.responseMimeType || config.config?.responseMimeType,
-      responseSchema: config.responseSchema || config.config?.responseSchema,
-    }),
-  });
-
-  const data = await response.json();
-  if (!response.ok || data.error) {
-    throw new Error(data.error || `AI request failed (${response.status})`);
+  const estimatedTokens = logContextSize(config);
+  if (estimatedTokens > 2000000) {
+    throw new Error("Context window full (approx. 2M tokens). Please start a new conversation or remove some large attached files.");
   }
 
-  return {
-    text: data.text || "",
-    modelUsed: data.modelUsed,
-    sources: Array.isArray(data.sources) ? data.sources : [],
-    candidates: data.inlineData
-      ? [{ content: { parts: [{ inlineData: data.inlineData }] } }]
-      : undefined,
-  };
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 95000);
+
+  try {
+    const response = await fetch("/api/gemini/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: config.model || "gemini-4-hydrogen",
+        contents: config.contents,
+        systemInstruction: config.systemInstruction || config.config?.systemInstruction,
+        tools: config.tools || config.config?.tools,
+        thinkingConfig: config.thinkingConfig || config.config?.thinkingConfig,
+        responseMimeType: config.responseMimeType || config.config?.responseMimeType,
+        responseSchema: config.responseSchema || config.config?.responseSchema,
+      }),
+      signal: controller.signal,
+    });
+
+    const rawText = await response.text();
+    let data: any = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { error: rawText || `AI request failed (${response.status})` };
+    }
+
+    if (!response.ok || data.error) {
+      throw new Error(data.error || `AI request failed (${response.status})`);
+    }
+
+    return {
+      text: data.text || "",
+      modelUsed: data.modelUsed,
+      sources: Array.isArray(data.sources) ? data.sources : [],
+      candidates: data.inlineData
+        ? [{ content: { parts: [{ inlineData: data.inlineData }] } }]
+        : undefined,
+    };
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error("AI request timed out. Please try again.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 export async function generateChat(
@@ -269,6 +347,7 @@ export async function generateMusic(prompt: string, isFullTrack: boolean = false
 export async function enhancePrompt(promptText: string): Promise<string> {
   const result = await generateContentWithRetry({
     model: "gemini-4-hydrogen",
+    thinkingConfig: { thinkingLevel: "LOW" },
     contents: `Rewrite and enhance this short or low-quality prompt to be detail-rich, professional, clear, and perfectly structured for an advanced LLM. Do not ask questions or do any preamble—just return the beautifully enhanced, detailed prompt text (use markdown for tables, bullet points, and codeblocks where applicable if it helps clarify details):\n\nOriginal Prompt:\n"${promptText}"`,
     systemInstruction:
       "You are an expert prompt engineer. Your job is to analyze short or simple instructions and expand them into detail-rich, clear, standard, task-oriented professional prompts. Add structure, edge cases, output format expectations, and deep contextual guidance while keeping original user intent 100% intact.",

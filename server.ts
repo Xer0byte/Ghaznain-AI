@@ -54,22 +54,108 @@ function normalizeTextModel(model?: string): string {
   if (VALID_MODELS.has(model)) return model;
   if (model.includes("pro") || model.includes("argon")) return "gemini-4-argon";
   if (model.includes("carbon")) return "gemini-4-carbon";
+  if (model.includes("3.8")) return "gemini-3.8-flash";
   if (model.includes("lite")) return "gemini-3.1-flash-lite";
   return "gemini-4-hydrogen";
 }
 
-function getNextFallbackModel(currentModel?: string): string {
-  const m = (currentModel || "").toLowerCase();
-  if (m.includes("argon") || m.includes("carbon") || m.includes("pro")) {
-    return "gemini-4-hydrogen";
-  }
-  if (m.includes("4-hydrogen") || m.includes("3.8")) {
-    return "gemini-3.1-flash-lite";
-  }
-  return "gemini-4-hydrogen";
+function getModelFallbackChain(startModel?: string): string[] {
+  const m = normalizeTextModel(startModel);
+  const candidates =
+    m === "gemini-4-argon"
+      ? ["gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+      : m === "gemini-4-carbon"
+      ? ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+      : m === "gemini-3.8-flash"
+      ? ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+      : m === "gemini-3.1-flash-lite"
+      ? ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
+      : ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
+  return Array.from(new Set(candidates));
 }
 
-function buildSafeConfig(body: any, currentModel: string, stripTools = false) {
+function sanitizeParts(rawParts: any): any[] {
+  const arr = Array.isArray(rawParts) ? rawParts : [rawParts];
+  const valid: any[] = [];
+  for (const part of arr) {
+    if (!part) continue;
+    if (typeof part === "string") {
+      if (part.trim()) valid.push({ text: part });
+      continue;
+    }
+    if (typeof part.text === "string") {
+      if (part.text.length > 0) valid.push({ text: part.text });
+      continue;
+    }
+    if (part.inlineData?.data && part.inlineData?.mimeType) {
+      valid.push({
+        inlineData: {
+          data: String(part.inlineData.data),
+          mimeType: String(part.inlineData.mimeType),
+        },
+      });
+      continue;
+    }
+    if (part.fileData?.fileUri) {
+      valid.push(part);
+    }
+  }
+  return valid;
+}
+
+function sanitizeContents(rawContents: any): Array<{ role: "user" | "model"; parts: any[] }> {
+  if (!rawContents) return [];
+  if (typeof rawContents === "string") {
+    return rawContents.trim() ? [{ role: "user", parts: [{ text: rawContents }] }] : [];
+  }
+
+  const rawList = Array.isArray(rawContents) ? rawContents : [rawContents];
+  const normalized: Array<{ role: "user" | "model"; parts: any[] }> = [];
+
+  for (const item of rawList) {
+    if (!item) continue;
+    let role: "user" | "model" = "user";
+    let parts: any[] = [];
+
+    if (typeof item === "string") {
+      parts = sanitizeParts(item);
+    } else if (Array.isArray(item.parts)) {
+      role = item.role === "model" || item.role === "assistant" ? "model" : "user";
+      parts = sanitizeParts(item.parts);
+    } else if (item.text !== undefined || item.inlineData !== undefined || item.fileData !== undefined) {
+      role = item.role === "model" || item.role === "assistant" ? "model" : "user";
+      parts = sanitizeParts(item);
+    }
+
+    if (parts.length === 0) continue;
+
+    // Gemini requires alternating turns; merge consecutive turns of same role
+    const last = normalized[normalized.length - 1];
+    if (last && last.role === role) {
+      last.parts.push(...parts);
+    } else {
+      normalized.push({ role, parts });
+    }
+  }
+
+  // Drop leading model-only turn if conversation starts with assistant preamble
+  while (normalized.length > 1 && normalized[0].role === "model") {
+    normalized.shift();
+  }
+
+  if (normalized.length > 0 && normalized[0].role === "model") {
+    normalized[0].role = "user";
+  }
+
+  return normalized;
+}
+
+function buildSafeConfig(
+  body: any,
+  currentModel: string,
+  options: { stripTools?: boolean; stripUrlContext?: boolean; thinkingOverride?: "LOW" | "NONE" | null } = {}
+) {
+  const { stripTools = false, stripUrlContext = false, thinkingOverride = null } = options;
   const config: any = {
     systemInstruction: body.systemInstruction || body.config?.systemInstruction,
     safetySettings: [
@@ -82,12 +168,12 @@ function buildSafeConfig(body: any, currentModel: string, stripTools = false) {
 
   const incomingTools = body.tools || body.config?.tools;
   if (!stripTools && Array.isArray(incomingTools) && incomingTools.length > 0) {
-    // Lite models may not support urlContext; keep compatible tools when falling back
-    if (currentModel === "gemini-3.1-flash-lite") {
-      const liteTools = incomingTools.filter((t: any) => !t?.urlContext);
-      if (liteTools.length > 0) config.tools = liteTools;
-    } else {
-      config.tools = incomingTools;
+    const filterOutUrlContext = stripUrlContext || currentModel === "gemini-3.1-flash-lite" || currentModel === "gemini-3.8-flash";
+    const filteredTools = filterOutUrlContext
+      ? incomingTools.filter((t: any) => !t?.urlContext)
+      : incomingTools;
+    if (filteredTools.length > 0) {
+      config.tools = filteredTools;
     }
   }
 
@@ -98,17 +184,24 @@ function buildSafeConfig(body: any, currentModel: string, stripTools = false) {
     config.responseSchema = body.responseSchema || body.config?.responseSchema;
   }
 
+  const supportsThinking =
+    currentModel === "gemini-4-hydrogen" ||
+    currentModel === "gemini-4-argon" ||
+    currentModel === "gemini-4-carbon";
+
   const rawThinking = body.thinkingConfig || body.config?.thinkingConfig;
-  if (rawThinking && rawThinking.thinkingLevel && currentModel !== "gemini-3.1-flash-lite") {
-    const lvl = String(rawThinking.thinkingLevel).toUpperCase();
-    if (lvl === "XHIGH" && currentModel === "gemini-4-hydrogen") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.XHIGH };
-    } else if (lvl === "HIGH" || lvl === "XHIGH") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-    } else if (lvl === "MEDIUM") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
-    } else if (lvl === "LOW") {
-      config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  if (supportsThinking && thinkingOverride !== "NONE") {
+    const requestedLvl = thinkingOverride || (rawThinking?.thinkingLevel ? String(rawThinking.thinkingLevel).toUpperCase() : null);
+    if (requestedLvl) {
+      if (requestedLvl === "XHIGH" && currentModel === "gemini-4-hydrogen") {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.XHIGH };
+      } else if (requestedLvl === "HIGH" || requestedLvl === "XHIGH") {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+      } else if (requestedLvl === "MEDIUM") {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+      } else if (requestedLvl === "LOW") {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
     }
   }
 
@@ -509,30 +602,65 @@ app.post("/api/read-url", async (req, res) => {
   }
 });
 
+function isQuotaOrAuthError(upperMsg: string): boolean {
+  return (
+    upperMsg.includes("429") ||
+    upperMsg.includes("RESOURCE_EXHAUSTED") ||
+    upperMsg.includes("QUOTA") ||
+    upperMsg.includes("RATE LIMIT") ||
+    upperMsg.includes("RATE_LIMIT") ||
+    upperMsg.includes("404") ||
+    upperMsg.includes("NOT_FOUND") ||
+    upperMsg.includes("403") ||
+    upperMsg.includes("PERMISSION_DENIED")
+  );
+}
+
 app.post("/api/gemini/stream", async (req, res) => {
   const ai = getAiClient();
-  let currentModel = normalizeTextModel(req.body.model);
-  const maxRetries = 4;
-  let lastError: any = null;
-  let stripTools = false;
+  const modelChain = getModelFallbackChain(req.body.model);
+  const safeContents = sanitizeContents(req.body.contents);
+
+  if (safeContents.length === 0) {
+    return res.status(400).json({ error: "Empty request contents." });
+  }
 
   res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
 
-  for (let i = 0; i < maxRetries; i++) {
+  let lastError: any = null;
+  let stripTools = false;
+  let stripUrlContext = false;
+  let thinkingOverride: "LOW" | "NONE" | null = null;
+  let modelIdx = 0;
+  let attempts = 0;
+  const maxAttempts = 6;
+  let emittedTotal = 0;
+
+  while (modelIdx < modelChain.length && attempts < maxAttempts) {
+    attempts++;
+    const currentModel = modelChain[modelIdx];
     try {
-      const requestConfig = buildSafeConfig(req.body, currentModel, stripTools);
+      const requestConfig = buildSafeConfig(req.body, currentModel, {
+        stripTools,
+        stripUrlContext,
+        thinkingOverride,
+      });
       const stream = await ai.models.generateContentStream({
         model: currentModel,
-        contents: req.body.contents,
+        contents: safeContents,
         config: requestConfig,
       });
 
       const sourceMap = new Map<string, GroundingSource>();
+      let attemptTextChars = 0;
+
       for await (const chunk of stream) {
         const text = chunk.text ?? "";
         if (text) {
+          attemptTextChars += text.length;
+          emittedTotal += text.length;
           res.write(JSON.stringify({ text }) + "\n");
         }
         const chunkSources = extractGroundingSources(chunk.candidates?.[0]);
@@ -540,46 +668,69 @@ app.post("/api/gemini/stream", async (req, res) => {
           if (!sourceMap.has(s.uri)) sourceMap.set(s.uri, s);
         }
       }
+
+      if (attemptTextChars === 0 && emittedTotal === 0) {
+        // Empty candidate (e.g. tool conflict or transient silence) -> advance to fallback
+        lastError = new Error(`Model ${currentModel} returned an empty response.`);
+        if (!stripUrlContext) {
+          stripUrlContext = true;
+        } else {
+          modelIdx++;
+        }
+        continue;
+      }
+
       const sources = Array.from(sourceMap.values());
       res.write(JSON.stringify({ done: true, modelUsed: currentModel, ...(sources.length > 0 ? { sources } : {}) }) + "\n");
       res.end();
       return;
     } catch (error: any) {
       lastError = error;
-      const msg = (error?.message || JSON.stringify(error)).toUpperCase();
-      const isToolError =
-        msg.includes("URLCONTEXT") ||
-        msg.includes("URL_CONTEXT") ||
-        msg.includes("TOOL") && msg.includes("400");
+      if (emittedTotal > 0) {
+        // Substantial content already streamed; terminate gracefully rather than corrupting UI with duplicate fallback
+        res.write(JSON.stringify({ done: true, modelUsed: currentModel, partial: true }) + "\n");
+        res.end();
+        return;
+      }
 
-      if (isToolError && !stripTools && i < maxRetries - 1) {
-        stripTools = true;
+      const upperMsg = (error?.message || JSON.stringify(error)).toUpperCase();
+      const isUrlCtxErr = upperMsg.includes("URLCONTEXT") || upperMsg.includes("URL_CONTEXT");
+      const isBadRequest = upperMsg.includes("400") || upperMsg.includes("INVALID_ARGUMENT");
+
+      if (isUrlCtxErr && !stripUrlContext) {
+        stripUrlContext = true;
+        await new Promise((r) => setTimeout(r, 120));
+        continue;
+      }
+
+      if (isBadRequest) {
+        if (!stripTools && (req.body.tools || req.body.config?.tools)) {
+          stripTools = true;
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        if (thinkingOverride !== "NONE") {
+          thinkingOverride = "NONE";
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        modelIdx++;
         await new Promise((r) => setTimeout(r, 150));
         continue;
       }
 
-      const shouldFallback =
-        msg.includes("429") ||
-        msg.includes("RESOURCE_EXHAUSTED") ||
-        msg.includes("QUOTA") ||
-        msg.includes("404") ||
-        msg.includes("NOT_FOUND") ||
-        msg.includes("403") ||
-        msg.includes("PERMISSION_DENIED") ||
-        msg.includes("400");
+      if (isQuotaOrAuthError(upperMsg)) {
+        modelIdx++;
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
 
-      if (shouldFallback && i < maxRetries - 1) {
-        if (i >= maxRetries - 2 && !stripTools) {
-          stripTools = true;
-        }
-        currentModel = getNextFallbackModel(currentModel);
-        await new Promise((r) => setTimeout(r, 250));
+      if (upperMsg.includes("503") || upperMsg.includes("500") || upperMsg.includes("UNAVAILABLE") || upperMsg.includes("INTERNAL")) {
+        modelIdx++;
+        await new Promise((r) => setTimeout(r, 300));
         continue;
       }
-      if ((msg.includes("503") || msg.includes("UNAVAILABLE")) && i < maxRetries - 1) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
-      }
+
       break;
     }
   }
@@ -591,24 +742,47 @@ app.post("/api/gemini/stream", async (req, res) => {
 
 app.post("/api/gemini/generate", async (req, res) => {
   const ai = getAiClient();
-  let currentModel = normalizeTextModel(req.body.model);
-  const maxRetries = 4;
+  const modelChain = getModelFallbackChain(req.body.model);
+  const safeContents = sanitizeContents(req.body.contents);
+
+  if (safeContents.length === 0) {
+    return res.status(400).json({ error: "Empty request contents." });
+  }
+
   let lastError: any = null;
   let stripTools = false;
+  let stripUrlContext = false;
+  let thinkingOverride: "LOW" | "NONE" | null = null;
+  let modelIdx = 0;
+  let attempts = 0;
+  const maxAttempts = 6;
 
-  for (let i = 0; i < maxRetries; i++) {
+  while (modelIdx < modelChain.length && attempts < maxAttempts) {
+    attempts++;
+    const currentModel = modelChain[modelIdx];
     try {
-      const requestConfig = buildSafeConfig(req.body, currentModel, stripTools);
+      const requestConfig = buildSafeConfig(req.body, currentModel, {
+        stripTools,
+        stripUrlContext,
+        thinkingOverride,
+      });
       const response = await ai.models.generateContent({
         model: currentModel,
-        contents: req.body.contents,
+        contents: safeContents,
         config: requestConfig,
       });
 
       const inlineAudio = response.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData?.data)?.inlineData;
+      const textOut = response.text || "";
+      if (!textOut && !inlineAudio) {
+        lastError = new Error(`Model ${currentModel} returned an empty response.`);
+        modelIdx++;
+        continue;
+      }
+
       const sources = extractGroundingSources(response.candidates?.[0]);
       res.json({
-        text: response.text || "",
+        text: textOut,
         modelUsed: currentModel,
         inlineData: inlineAudio || null,
         ...(sources.length > 0 ? { sources } : {}),
@@ -616,39 +790,44 @@ app.post("/api/gemini/generate", async (req, res) => {
       return;
     } catch (error: any) {
       lastError = error;
-      const msg = (error?.message || JSON.stringify(error)).toUpperCase();
-      const isToolError =
-        msg.includes("URLCONTEXT") ||
-        msg.includes("URL_CONTEXT") ||
-        msg.includes("TOOL") && msg.includes("400");
+      const upperMsg = (error?.message || JSON.stringify(error)).toUpperCase();
+      const isUrlCtxErr = upperMsg.includes("URLCONTEXT") || upperMsg.includes("URL_CONTEXT");
+      const isBadRequest = upperMsg.includes("400") || upperMsg.includes("INVALID_ARGUMENT");
 
-      if (isToolError && !stripTools && i < maxRetries - 1) {
-        stripTools = true;
+      if (isUrlCtxErr && !stripUrlContext) {
+        stripUrlContext = true;
+        await new Promise((r) => setTimeout(r, 120));
+        continue;
+      }
+
+      if (isBadRequest) {
+        if (!stripTools && (req.body.tools || req.body.config?.tools)) {
+          stripTools = true;
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        if (thinkingOverride !== "NONE") {
+          thinkingOverride = "NONE";
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        modelIdx++;
         await new Promise((r) => setTimeout(r, 150));
         continue;
       }
 
-      const shouldFallback =
-        msg.includes("429") ||
-        msg.includes("RESOURCE_EXHAUSTED") ||
-        msg.includes("QUOTA") ||
-        msg.includes("404") ||
-        msg.includes("NOT_FOUND") ||
-        msg.includes("403") ||
-        msg.includes("PERMISSION_DENIED");
+      if (isQuotaOrAuthError(upperMsg)) {
+        modelIdx++;
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
 
-      if (shouldFallback && i < maxRetries - 1) {
-        if (i >= maxRetries - 2 && !stripTools) {
-          stripTools = true;
-        }
-        currentModel = getNextFallbackModel(currentModel);
-        await new Promise((r) => setTimeout(r, 250));
+      if (upperMsg.includes("503") || upperMsg.includes("500") || upperMsg.includes("UNAVAILABLE") || upperMsg.includes("INTERNAL")) {
+        modelIdx++;
+        await new Promise((r) => setTimeout(r, 300));
         continue;
       }
-      if ((msg.includes("503") || msg.includes("UNAVAILABLE")) && i < maxRetries - 1) {
-        await new Promise((r) => setTimeout(r, 500));
-        continue;
-      }
+
       break;
     }
   }

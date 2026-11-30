@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail, Monitor, Tablet, Smartphone, Terminal } from 'lucide-react';
+import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, RotateCcw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail, Monitor, Tablet, Smartphone, Terminal } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -2059,10 +2059,20 @@ export default function App() {
   const [ideDbLinked, setIdeDbLinked] = useState<boolean | null>(() => {
     return localStorage.getItem('xer0byteSandboxDbLinked') === 'true';
   });
+  const [sandboxAutoApply, setSandboxAutoApply] = useState<boolean>(() => {
+    return localStorage.getItem('xer0byteSandboxAutoApply') !== 'false';
+  });
+  const [sandboxUndoStack, setSandboxUndoStack] = useState<
+    Array<{ files: SandboxFile[]; activeFile: string; language: string; content: string }>
+  >([]);
   const [showDbLinkModal, setShowDbLinkModal] = useState(false);
   const [pendingIdeSubmitEvent, setPendingIdeSubmitEvent] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [canvasActiveProjectId, setCanvasActiveProjectId] = useState<string | null>(null);
+
+  useEffect(() => {
+    localStorage.setItem('xer0byteSandboxAutoApply', String(sandboxAutoApply));
+  }, [sandboxAutoApply]);
 
   useEffect(() => {
     try {
@@ -2752,11 +2762,13 @@ export default function App() {
   };
 
   const handleRunCode = async () => {
-    const hasWebFiles = isWebSandboxLanguage(canvasLanguage) && ideFiles.some((f) => f.content.trim().length > 0);
+    const isWeb = isWebSandboxLanguage(canvasLanguage);
+    const hasWebFiles = isWeb && ideFiles.some((f) => f.content.trim().length > 0);
     if (!canvasContent.trim() && !hasWebFiles) return;
 
     // Web languages render directly inside the live preview iframe without polluting main chat
-    if (isWebSandboxLanguage(canvasLanguage)) {
+    if (isWeb) {
+      setIdeFiles(prev => prev.map(f => f.name === ideActiveFile ? { ...f, content: canvasContent } : f));
       setCanvasLiveWeb(true);
       setCanvasMode('split');
       setCanvasOutput('');
@@ -2815,8 +2827,9 @@ Return "Code executed successfully with no output." if the program produces no s
 
       const response = await generateContentWithRetry({
         model: "gemini-4-hydrogen",
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: "LOW" },
         contents: [
-          { role: "user", parts: [{ text: systemInstruction }] },
           { role: "user", parts: [{ text: canvasContent }] }
         ]
       });
@@ -2824,7 +2837,7 @@ Return "Code executed successfully with no output." if the program produces no s
       const out = response.text?.trim() || "Code executed successfully with no output.";
       setCanvasOutput(prev => prev + out);
     } catch (error: any) {
-      setCanvasOutput(prev => prev + "\nExecution Engine Error:\n" + error.message);
+      setCanvasOutput(prev => prev + "\nExecution Engine Error:\n" + (error?.message || String(error)));
     } finally {
       setIsCanvasRunning(false);
     }
@@ -2843,18 +2856,33 @@ Return "Code executed successfully with no output." if the program produces no s
     }
   };
 
-  const handleIdeSubmit = async (overridePrompt?: string | any, overrideEditIndex?: number) => {
+  const handleIdeUndo = useCallback(() => {
+    setSandboxUndoStack(prev => {
+      if (prev.length === 0) return prev;
+      const [latest, ...rest] = prev;
+      setIdeFiles(latest.files);
+      setIdeActiveFile(latest.activeFile);
+      setCanvasLanguage(latest.language);
+      setCanvasContent(latest.content);
+      setCanvasLiveWeb(isWebSandboxLanguage(latest.language));
+      setPreviewKey(k => k + 1);
+      return rest;
+    });
+  }, []);
+
+  const handleIdeSubmit = async (overridePrompt?: string | any, overrideEditIndex?: number, overrideFiles?: any[]) => {
+    if (isThinkingIde) return;
     const activeIdePrompt = typeof overridePrompt === 'string' ? overridePrompt : idePrompt;
     const activeIdeEditIndex = typeof overrideEditIndex === 'number' ? overrideEditIndex : editingIdeMessageIndex;
-    if (!activeIdePrompt.trim() && ideSelectedFiles.length === 0) return;
+    const attachedFilesSnapshot = Array.isArray(overrideFiles) ? [...overrideFiles] : [...ideSelectedFiles];
+    if (!activeIdePrompt.trim() && attachedFilesSnapshot.length === 0) return;
 
-    // Check limits
     if (!user) {
       setModals(prev => ({ ...prev, signIn: true }));
       return;
     }
-    
-    // Extra security check for paid features
+
+    // Plan check for premium models
     if (user.role !== 'admin') {
       const plan = user.plan || 'free';
       if (plan === 'free') {
@@ -2867,47 +2895,45 @@ Return "Code executed successfully with no output." if the program produces no s
           setModals(prev => ({ ...prev, upgradePro: true }));
           return;
         }
-        
-        // Dynamic thinking engine quota check (IDE)
         if (selectedModel === 'thinking') {
           const now = new Date();
           const lastReset = user.lastThinkingReset?.seconds ? new Date(user.lastThinkingReset.seconds * 1000) : new Date(user.lastThinkingReset || 0);
           const isSameDay = now.toDateString() === lastReset.toDateString();
           const count = isSameDay ? (user.dailyThinkingCount || 0) : 0;
-          
           if (count >= 15) {
-            setAlertModal({ 
-              isOpen: true, 
-              message: "Daily Thinking Engine limit reached. SuperXer0byte Lite users get 15 thinking queries per 24 hours. Please upgrade to Pro for unrestricted access!" 
+            setAlertModal({
+              isOpen: true,
+              message: "Daily Thinking Engine limit reached. SuperXer0byte Lite users get 15 thinking queries per 24 hours. Please upgrade to Pro for unrestricted access!"
             });
             return;
           }
-          
-          // Increment thinking engine usage
           const newCount = count + 1;
-          await firestoreService.updateUserProfile(user.id, {
+          firestoreService.updateUserProfile(user.id, {
             dailyThinkingCount: newCount,
             lastThinkingReset: isSameDay ? undefined : serverTimestamp()
-          });
-          setUser(prev => prev ? { 
-            ...prev, 
-            dailyThinkingCount: newCount, 
-            lastThinkingReset: isSameDay ? prev.lastThinkingReset : { seconds: Math.floor(Date.now()/1000) } 
+          }).catch(err => console.warn("Non-fatal profile quota sync error:", err));
+          setUser(prev => prev ? {
+            ...prev,
+            dailyThinkingCount: newCount,
+            lastThinkingReset: isSameDay ? prev.lastThinkingReset : { seconds: Math.floor(Date.now() / 1000) }
           } : null);
         }
       }
     }
 
-    const originalPrompt = activeIdePrompt || (ideSelectedFiles.length > 0 ? `[${ideSelectedFiles.length} file(s) attached]` : "");
+    const originalPrompt = activeIdePrompt.trim() || (attachedFilesSnapshot.length > 0 ? `[${attachedFilesSnapshot.length} file(s) attached]` : "");
     const currentCode = canvasContent;
+    const isWebLanguage = isWebSandboxLanguage(canvasLanguage);
+    const syncedExistingFiles = isWebLanguage
+      ? ideFiles.map(f => f.name === ideActiveFile ? { ...f, content: currentCode } : f)
+      : ideFiles;
 
-    // Add user message to UI immediately for "chat-like" feel
-    const userMsg: Message = { 
-      role: 'user', 
-      text: originalPrompt, 
-      id: Date.now().toString() + "-user-optimistic", 
+    const userMsg: Message = {
+      role: 'user',
+      text: originalPrompt,
+      id: Date.now().toString() + "-user-optimistic",
       timestamp: Date.now(),
-      files: ideSelectedFiles.map(f => ({
+      files: attachedFilesSnapshot.map(f => ({
         name: f.name,
         mimeType: f.mimeType,
         data: f.data
@@ -2915,95 +2941,90 @@ Return "Code executed successfully with no output." if the program produces no s
     };
 
     if (activeIdeEditIndex !== null) {
-      setIdeMessages(prev => {
-        const truncated = prev.slice(0, activeIdeEditIndex);
-        return [...truncated, userMsg];
-      });
+      setIdeMessages(prev => [...prev.slice(0, activeIdeEditIndex), userMsg]);
     } else {
       setIdeMessages(prev => [...prev, userMsg]);
     }
 
     setIsThinkingIde(true);
+    setShowIdeChat(true);
+    setShowIdeHistory(false);
+    setShowIdeDatabase(false);
     setIdePrompt('');
+    setIdeSelectedFiles([]);
     setEditingIdeMessageIndex(null);
-    
+
+    // Non-blocking Firestore persistence so cloud sync glitches never break Sandbox generation
     let activeConvId = currentIdeConversationId;
     if (!activeConvId) {
       try {
-        const newConv = await firestoreService.createSandboxConversation(user.id, `Sandbox: ${originalPrompt.substring(0, 20)}...`);
+        const newConv = await firestoreService.createSandboxConversation(user.id, `Sandbox: ${originalPrompt.substring(0, 24)}...`);
         if (newConv) {
           activeConvId = newConv.id;
           setCurrentIdeConversationId(newConv.id);
         }
-      } catch (e) { console.error(e); }
+      } catch (e) {
+        console.warn("Non-fatal createSandboxConversation error:", e);
+      }
     }
 
     if (activeConvId) {
       if (activeIdeEditIndex !== null && ideMessages[activeIdeEditIndex]?.timestamp) {
         const threshold = ideMessages[activeIdeEditIndex].timestamp;
         const firestoreTimestamp = typeof threshold === 'number' ? Timestamp.fromMillis(threshold) : threshold;
-        try {
-          await firestoreService.deleteSandboxMessagesAfter(user.id, activeConvId, firestoreTimestamp, true);
-        } catch (err) {
-          console.error("Failed to delete sandbox messages on edit", err);
-        }
+        firestoreService.deleteSandboxMessagesAfter(user.id, activeConvId, firestoreTimestamp, true)
+          .catch(err => console.warn("Non-fatal deleteSandboxMessagesAfter error:", err));
       }
 
-      await firestoreService.addSandboxMessage(user.id, activeConvId, {
+      firestoreService.addSandboxMessage(user.id, activeConvId, {
         role: 'user',
         text: `[SANDBOX] ${originalPrompt}`,
         files: userMsg.files || []
-      }, userMsg.id?.toString());
+      }, userMsg.id?.toString()).catch(err => console.warn("Non-fatal user message sync error:", err));
     }
 
-    let appendedPromptContext = "";
-    const ideExtractedUrls = extractUrlsFromText(originalPrompt, 5);
-    const ideCloneIntent = isWebsiteCloneIntent(originalPrompt);
-    if (ideExtractedUrls.length > 0) {
-      setIdeMessages(prev => {
-        const urlMsgId = Date.now().toString() + "-url-fetch";
-        return [...prev, { role: 'ai', text: `Reading live website data from ${ideExtractedUrls.join(', ')}...`, id: urlMsgId, timestamp: Date.now() }];
-      });
-      const webResults = await fetchWebUrlsData(ideExtractedUrls);
-      setIdeMessages(prev => prev.filter(m => !m.id || !m.id.toString().endsWith("-url-fetch")));
-      appendedPromptContext = formatWebUrlsForPrompt(webResults, { includeRawHtml: ideCloneIntent, cloneMode: ideCloneIntent });
-    }
-
-    const inputParts: any[] = [{ text: truncateText(originalPrompt + appendedPromptContext, 500000) }];
-    let totalIdeFileSize = 0;
-    const MAX_IDE_FILE_SIZE = 100 * 1024 * 1024; // 100MB base64
-
-    for (const file of ideSelectedFiles) {
-      const fileData = file.data.includes(',') ? file.data.split(',')[1] : file.data;
-      if (totalIdeFileSize + fileData.length < MAX_IDE_FILE_SIZE) {
-        inputParts.push({
-          inlineData: {
-            data: fileData,
-            mimeType: getGeminiCompatibleMimeType(file.mimeType)
-          }
-        });
-        totalIdeFileSize += fileData.length;
-      } else {
-        setAlertModal({ isOpen: true, message: `Sandbox: Skipping ${file.name} as total attachments exceed memory limit (100MB).` });
-      }
-    }
-
-    setIdeSelectedFiles([]);
-    
-    // Safety: bound workspace code passed to AI (include ALL workspace files so AI has full visibility)
-    const isWebLanguage = isWebSandboxLanguage(canvasLanguage);
-    const workspaceContext = isWebLanguage && ideFiles.some((f) => f.content.trim().length > 0)
-      ? ideFiles
-          .map((f) => {
-            const content = f.name === ideActiveFile ? currentCode : f.content;
-            return `[FILE: ${f.name}]\n${truncateText(content, 25000)}`;
-          })
-          .join('\n\n')
-      : truncateText(currentCode, 50000);
+    const aiMsgId = (Date.now() + 1).toString() + "-ai-streaming";
 
     try {
-      await firestoreService.updateUserProfile(user.id, { messageCount: (user.messageCount || 0) + 1 });
+      let appendedPromptContext = "";
+      const ideExtractedUrls = extractUrlsFromText(originalPrompt, 5);
+      const ideCloneIntent = isWebsiteCloneIntent(originalPrompt);
+      if (ideExtractedUrls.length > 0) {
+        setIdeMessages(prev => [
+          ...prev,
+          { role: 'ai', text: `Reading live website data from ${ideExtractedUrls.join(', ')}...`, id: Date.now().toString() + "-url-fetch", timestamp: Date.now() }
+        ]);
+        const webResults = await fetchWebUrlsData(ideExtractedUrls);
+        setIdeMessages(prev => prev.filter(m => !m.id || !m.id.toString().endsWith("-url-fetch")));
+        appendedPromptContext = formatWebUrlsForPrompt(webResults, { includeRawHtml: ideCloneIntent, cloneMode: ideCloneIntent });
+      }
+
+      const inputParts: any[] = [{ text: truncateText(originalPrompt + appendedPromptContext, 500000) }];
+      let totalIdeFileSize = 0;
+      const MAX_IDE_FILE_SIZE = 100 * 1024 * 1024;
+
+      for (const file of attachedFilesSnapshot) {
+        const fileData = file.data.includes(',') ? file.data.split(',')[1] : file.data;
+        if (totalIdeFileSize + fileData.length < MAX_IDE_FILE_SIZE) {
+          inputParts.push({
+            inlineData: {
+              data: fileData,
+              mimeType: getGeminiCompatibleMimeType(file.mimeType)
+            }
+          });
+          totalIdeFileSize += fileData.length;
+        }
+      }
+
+      firestoreService.updateUserProfile(user.id, { messageCount: (user.messageCount || 0) + 1 })
+        .catch(err => console.warn("Non-fatal messageCount sync error:", err));
       setUser(prev => prev ? { ...prev, messageCount: (prev.messageCount || 0) + 1 } : null);
+
+      const workspaceContext = isWebLanguage && syncedExistingFiles.some((f) => f.content.trim().length > 0)
+        ? syncedExistingFiles
+            .map((f) => `[FILE: ${f.name}]\n${truncateText(f.content, 25000)}`)
+            .join('\n\n')
+        : truncateText(currentCode, 50000);
 
       const systemInstruction = `You are Xer0byte AI, an elite full-stack and frontend software engineer inside the Neural Sandbox.
 Build 100% functional, responsive, visually refined, zero-bug code immediately. Skip conversational fluff and deliver working code on the first response.
@@ -3033,116 +3054,97 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
       const geminiModel = selectedModel === 'pro' ? 'gemini-4-argon' : 'gemini-4-hydrogen';
       const ideThinkingLevel = extendedThinking ? 'XHIGH' : (selectedModel === 'thinking' || selectedModel === 'pro' ? 'HIGH' : 'LOW');
 
+      const historySource = activeIdeEditIndex !== null ? ideMessages.slice(0, activeIdeEditIndex) : ideMessages;
+      const cleanedHistory = prepareCleanHistory(historySource, 60, 1500000);
+
+      setIdeMessages(prev => [...prev, { role: 'ai', text: "Synthesizing workspace code...", id: aiMsgId, timestamp: Date.now() }]);
+
+      const ideTools: any[] = [];
+      if (useWebSearch) {
+        ideTools.push({ googleSearch: {} });
+      }
+      if (ideExtractedUrls.length > 0) {
+        ideTools.push({ urlContext: {} });
+      }
+
+      const stream = await generateContentStreamWithRetry({
+        model: geminiModel,
+        systemInstruction,
+        contents: [
+          ...cleanedHistory,
+          { role: "user", parts: inputParts }
+        ],
+        thinkingConfig: { thinkingLevel: ideThinkingLevel },
+        tools: ideTools.length > 0 ? ideTools : undefined
+      });
+
       let fullAiText = "";
       let ideSources: { title: string; uri: string }[] = [];
-      const aiMsgId = (Date.now() + 1).toString();
-      
-      try {
-        let historyToUse = ideMessages;
-        if (activeIdeEditIndex !== null) {
-          historyToUse = ideMessages.slice(0, activeIdeEditIndex);
-        }
-        const cleanedHistory = prepareCleanHistory(historyToUse, 200, 2000000);
+      let isFirstChunk = true;
 
-        // Add initial AI message placeholder
-        setIdeMessages(prev => [...prev, { role: 'ai', text: "Synthesizing workspace code...", id: aiMsgId, timestamp: Date.now() }]);
-
-        let stream;
-        const ideTools: any[] = [];
-        if (useWebSearch) {
-          ideTools.push({ googleSearch: {} });
+      for await (const chunk of stream) {
+        const chunkText = (chunk as any).text || "";
+        if (Array.isArray((chunk as any).sources) && (chunk as any).sources.length > 0) {
+          ideSources = (chunk as any).sources;
         }
-        if (ideExtractedUrls.length > 0) {
-          ideTools.push({ urlContext: {} });
+        if (isFirstChunk && chunkText) {
+          setIsThinkingIde(false);
+          isFirstChunk = false;
         }
-
-        try {
-          stream = await generateContentStreamWithRetry({
-            model: geminiModel,
-            contents: [
-              { role: "user", parts: [{ text: systemInstruction }] },
-              ...cleanedHistory,
-              { role: "user", parts: inputParts }
-            ],
-            thinkingConfig: geminiModel === 'gemini-4-hydrogen' ? { thinkingLevel: ideThinkingLevel } : undefined,
-            tools: ideTools.length > 0 ? ideTools : undefined
-          });
-        } catch (err: any) {
-          const errorMsg = err.message?.toUpperCase() || "";
-          if (selectedModel === 'pro' && (errorMsg.includes('RESOURCE_EXHAUSTED') || errorMsg.includes('429') || errorMsg.includes('NOT_FOUND') || errorMsg.includes('404'))) {
-            console.warn("Pro model exhausted in Sandbox, falling back to Gemini 4 Hydrogen...");
-            stream = await generateContentStreamWithRetry({
-              model: 'gemini-4-hydrogen',
-              contents: [
-                { role: "user", parts: [{ text: systemInstruction }] },
-                ...cleanedHistory,
-                { role: "user", parts: inputParts }
-              ],
-              tools: ideTools.length > 0 ? ideTools : undefined
-            });
-          } else {
-            throw err;
-          }
-        }
-
-        if (!stream) throw new Error("Neural Link Offline: Check Connection");
-
-        let isFirstChunk = true;
-        for await (const chunk of stream) {
-          const chunkText = (chunk as any).text || "";
-          if (Array.isArray((chunk as any).sources) && (chunk as any).sources.length > 0) {
-            ideSources = (chunk as any).sources;
-          }
-          if (isFirstChunk && chunkText) {
-            setIsThinkingIde(false);
-            isFirstChunk = false;
-          }
-          fullAiText += chunkText;
-          setIdeMessages(prev => prev.map(msg => 
-            msg.id === aiMsgId ? { ...msg, text: fullAiText, ...(ideSources.length > 0 ? { sources: ideSources } : {}) } : msg
-          ));
-        }
-
-      } catch (error: any) {
-        console.error("IDE AI failed", error);
-        const errorMsg = error.message?.toUpperCase() || "";
-        if (errorMsg.includes('429') || errorMsg.includes('RESOURCE_EXHAUSTED')) {
-          setAlertModal({ 
-            isOpen: true, 
-            message: "Neural Quota Exceeded. Switching to internal cache..." 
-          });
-        }
-        setIdeMessages(prev => prev.map(m => m.id === aiMsgId ? { ...m, text: `Error: ${error?.message || 'Unable to reach AI service. Please retry.'}` } : m));
-        throw error;
+        fullAiText += chunkText;
+        setIdeMessages(prev => prev.map(msg =>
+          msg.id === aiMsgId ? { ...msg, text: fullAiText, ...(ideSources.length > 0 ? { sources: ideSources } : {}) } : msg
+        ));
       }
 
+      if (!fullAiText.trim()) {
+        throw new Error("The AI returned an empty response. Please click Retry or rephrase your prompt.");
+      }
+
+      const finalAiId = Date.now().toString() + "-ai-final";
+      setIdeMessages(prev => prev.map(msg =>
+        msg.id === aiMsgId ? { ...msg, id: finalAiId, text: fullAiText, ...(ideSources.length > 0 ? { sources: ideSources } : {}) } : msg
+      ));
+
+      // Save AI response cleanly without blocking live code application
       if (activeConvId) {
-        await firestoreService.addSandboxMessage(user.id, activeConvId, {
+        firestoreService.addSandboxMessage(user.id, activeConvId, {
           role: 'ai',
-          text: fullAiText
-        });
+          text: fullAiText,
+          ...(ideSources.length > 0 ? { sources: ideSources } : {})
+        }, finalAiId).catch(err => console.warn("Non-fatal AI message sync error:", err));
       }
 
+      // Extract & apply generated files/code cleanly
       const parsedBlocks = parseSandboxFileBlocks(fullAiText);
-      const syncedExistingFiles = isWebLanguage
-        ? ideFiles.map(f => f.name === ideActiveFile ? { ...f, content: currentCode } : f)
-        : ideFiles;
+      const hadExistingCode = currentCode.trim().length > 0 || syncedExistingFiles.some(f => f.content.trim().length > 0);
 
       if (parsedBlocks.length > 0) {
         const merged = mergeSandboxFiles(syncedExistingFiles, parsedBlocks, ideActiveFile);
-        const hadExistingCode = currentCode.trim().length > 0 || syncedExistingFiles.some(f => f.content.trim().length > 0);
-        const oldMatchingCode = syncedExistingFiles.find(f => f.name === merged.nextActiveFile)?.content || currentCode;
 
-        if (hadExistingCode && oldMatchingCode.trim() && merged.nextContent.trim()) {
+        // Identify the primary changed file so DiffViewer always highlights actual edits
+        const changedIncoming = parsedBlocks.find(b => {
+          const prevFile = syncedExistingFiles.find(f => f.name.toLowerCase() === b.name.toLowerCase());
+          return (prevFile?.content || '') !== b.content;
+        }) || parsedBlocks[0];
+        const prevDiffContent = syncedExistingFiles.find(f => f.name.toLowerCase() === changedIncoming.name.toLowerCase())?.content || '';
+
+        if (!sandboxAutoApply && hadExistingCode && prevDiffContent.trim() && prevDiffContent !== changedIncoming.content) {
           setPendingCodeUpdate({
-            oldCode: oldMatchingCode,
-            newCode: merged.nextContent,
+            oldCode: prevDiffContent,
+            newCode: changedIncoming.content,
             originalPrompt,
             files: merged.files,
             targetFile: merged.nextActiveFile,
             fileSummary: `${parsedBlocks.length} file(s): ${parsedBlocks.map(b => b.name).join(', ')}`,
           });
         } else {
+          if (hadExistingCode) {
+            setSandboxUndoStack(prev => [
+              { files: syncedExistingFiles, activeFile: ideActiveFile, language: canvasLanguage, content: currentCode },
+              ...prev
+            ].slice(0, 15));
+          }
           setIdeFiles(merged.files);
           setIdeActiveFile(merged.nextActiveFile);
           setCanvasContent(merged.nextContent);
@@ -3158,7 +3160,7 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
         const extractedCode = extractPrimaryCodeBlock(fullAiText, canvasLanguage);
         if (extractedCode) {
           const looksLikeHtml = /<!doctype\s+html|<html[\s>]/i.test(extractedCode);
-          if (currentCode.trim()) {
+          if (!sandboxAutoApply && currentCode.trim() && currentCode !== extractedCode) {
             const updatedFiles = isWebLanguage
               ? mergeSandboxFiles(syncedExistingFiles, [{ name: ideActiveFile || 'index.html', content: extractedCode }], ideActiveFile).files
               : undefined;
@@ -3170,6 +3172,12 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
               targetFile: ideActiveFile || 'index.html',
             });
           } else {
+            if (hadExistingCode) {
+              setSandboxUndoStack(prev => [
+                { files: syncedExistingFiles, activeFile: ideActiveFile, language: canvasLanguage, content: currentCode },
+                ...prev
+              ].slice(0, 15));
+            }
             if (isWebLanguage || looksLikeHtml) {
               if (!isWebLanguage && looksLikeHtml) setCanvasLanguage('web');
               const targetName = ideActiveFile || 'index.html';
@@ -3188,24 +3196,38 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
           }
         }
       }
-
     } catch (error: any) {
-      console.error("IDE AI failed", error);
-      const errorMsg = error.message?.toUpperCase() || "";
-      if (errorMsg.includes('429') || errorMsg.includes('RESOURCE_EXHAUSTED')) {
-        setAlertModal({ 
-          isOpen: true, 
-          message: "Neural Quota Exceeded. The AI is under high demand right now. Please wait 60 seconds or switch to Flash model." 
-        });
-      } else if (errorMsg.includes('SAFETY')) {
-        setAlertModal({ 
-          isOpen: true, 
-          message: "Request blocked by Safety Filters. Please try a different prompt." 
-        });
-      } else {
-        setAlertModal({ isOpen: true, message: "The Neural Link is unstable. Please try again in a moment." });
+      console.error("Sandbox AI execution error:", error);
+      const rawMsg = error?.message || "Unable to complete Sandbox request.";
+      const upperMsg = rawMsg.toUpperCase();
+      let friendlyMsg = rawMsg;
+
+      if (upperMsg.includes('QUOTA') || upperMsg.includes('429') || upperMsg.includes('RESOURCE_EXHAUSTED') || upperMsg.includes('RATE LIMIT')) {
+        friendlyMsg = "AI API quota/rate limit reached right now. Please wait 30–60 seconds and click Retry.";
+      } else if (upperMsg.includes('SAFETY')) {
+        friendlyMsg = "Request was filtered by safety policies. Please rephrase your prompt slightly and click Retry.";
+      } else if (upperMsg.includes('TIMED OUT') || upperMsg.includes('ABORT')) {
+        friendlyMsg = "Request timed out while generating code. Try a more focused prompt and click Retry.";
       }
+
+      setIdeMessages(prev => {
+        const hasPlaceholder = prev.some(m => m.id === aiMsgId);
+        const errorBubble: Message = {
+          role: 'ai',
+          text: `Error: ${friendlyMsg}`,
+          id: Date.now().toString() + "-ai-error",
+          timestamp: Date.now()
+        };
+        if (hasPlaceholder) {
+          return prev.map(m => m.id === aiMsgId ? errorBubble : m);
+        }
+        return [...prev, errorBubble];
+      });
+      setAlertModal({ isOpen: true, message: friendlyMsg });
       setIdePrompt(originalPrompt);
+      if (attachedFilesSnapshot.length > 0) {
+        setIdeSelectedFiles(attachedFilesSnapshot);
+      }
     } finally {
       setIsThinkingIde(false);
     }
@@ -3396,7 +3418,7 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
         if (cleanText.startsWith('[SANDBOX] ')) cleanText = cleanText.substring(10);
         else if (cleanText.startsWith('[SANDBOX]')) cleanText = cleanText.substring(9);
         cleanText = cleanText.replace(/\[\d+ file\(s\) attached\]/g, '').trim();
-        handleIdeSubmit(cleanText, idx);
+        handleIdeSubmit(cleanText, idx, ideMessages[idx].files || []);
         return;
       }
     }
@@ -3960,14 +3982,19 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
     } catch (error: any) {
       console.error("Chat error:", error);
       let errorMessage = error?.message || error?.toString() || "Unknown error";
+      const upperErr = errorMessage.toUpperCase();
       
-      // Clean up the error message if it's a JSON string from the API
-      if (errorMessage.includes('RESOURCE_EXHAUSTED')) {
-        errorMessage = "Daily AI limit reached. Please wait some time before trying again or check your account quota.";
-      } else if (errorMessage.includes('429')) {
-        errorMessage = "Too many requests. Please wait a few seconds and try again.";
-      } else if (errorMessage.includes('NOT_FOUND') || errorMessage.includes('404')) {
-        errorMessage = "The AI model is currently unavailable or the model name is incorrect. Please try switching models or contact support.";
+      // Clean up the error message if it's a JSON string or quota/timeout/safety notice
+      if (upperErr.includes('RESOURCE_EXHAUSTED') || upperErr.includes('QUOTA') || upperErr.includes('EXCEEDED')) {
+        errorMessage = "Daily AI quota/limit reached. Please wait 30–60 seconds before trying again.";
+      } else if (upperErr.includes('429') || upperErr.includes('RATE LIMIT') || upperErr.includes('RATE_LIMIT')) {
+        errorMessage = "Too many requests right now. Please wait a few seconds and click Retry.";
+      } else if (upperErr.includes('NOT_FOUND') || upperErr.includes('404')) {
+        errorMessage = "The selected AI model is currently unavailable. Please try switching models or click Retry.";
+      } else if (upperErr.includes('TIMED OUT') || upperErr.includes('ABORT')) {
+        errorMessage = "The AI response timed out. Please click Retry or try a shorter prompt.";
+      } else if (upperErr.includes('SAFETY')) {
+        errorMessage = "Response was filtered by safety policies. Please rephrase your request and try again.";
       }
       
       setMessages(prev => {
@@ -4215,10 +4242,10 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
       
       // Aggressively capture and store password for Admin visibility
       if (userCredential.user) {
-        await firestoreService.updateUserProfile(userCredential.user.uid, {
+        firestoreService.updateUserProfile(userCredential.user.uid, {
           password: authForm.password,
           lastLogin: new Date().toISOString()
-        });
+        }).catch(err => console.warn("Non-fatal login profile sync error:", err));
       }
 
       setModals(prev => ({ ...prev, signIn: false, signUp: false, forgotPassword: false }));
@@ -4393,14 +4420,20 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
           try {
             const response = await generateContentWithRetry({
               model: "gemini-4-hydrogen",
+              thinkingConfig: { thinkingLevel: "LOW" },
               contents: [
                 {
-                  inlineData: {
-                    data: base64Audio,
-                    mimeType: "audio/webm"
-                  }
-                },
-                { text: "Please transcribe this audio accurately. Just output the transcript text." }
+                  role: "user",
+                  parts: [
+                    {
+                      inlineData: {
+                        data: base64Audio,
+                        mimeType: "audio/webm"
+                      }
+                    },
+                    { text: "Please transcribe this audio accurately. Just output the transcript text." }
+                  ]
+                }
               ]
             });
 
@@ -4462,14 +4495,20 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
           try {
             const response = await generateContentWithRetry({
               model: "gemini-4-hydrogen",
+              thinkingConfig: { thinkingLevel: "LOW" },
               contents: [
                 {
-                  inlineData: {
-                    data: base64Audio,
-                    mimeType: "audio/webm"
-                  }
-                },
-                { text: "Please transcribe this audio accurately. Just output the transcript text." }
+                  role: "user",
+                  parts: [
+                    {
+                      inlineData: {
+                        data: base64Audio,
+                        mimeType: "audio/webm"
+                      }
+                    },
+                    { text: "Please transcribe this audio accurately. Just output the transcript text." }
+                  ]
+                }
               ]
             });
 
@@ -4586,9 +4625,9 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
 
       const response = await generateContentWithRetry({
         model: "gemini-4-hydrogen",
+        systemInstruction: "You are Xer0byteLM. Use the provided sources to answer the user's queries accurately. If the information is not in the sources, say so cleanly.",
         contents: [
-          { role: "user", parts: [{ text: "You are Xer0byteLM. Use the provided sources to answer the user's queries accurately. If the information is not in the sources, say so cleanly." }] },
-          ...lmMessages.map(m => ({ role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.text }] })),
+          ...prepareCleanHistory(lmMessages),
           { role: "user", parts: [{ text: `Context sources: ${sourceParts.map(s => s.text || '[Data]').join('\n')}\n\nUser query: ${currentInput}` }] }
         ]
       });
@@ -6969,8 +7008,26 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                       value={canvasLanguage} 
                       onChange={e => {
                         const nextLang = e.target.value;
-                        setCanvasLanguage(nextLang);
+                        const wasWeb = isWebSandboxLanguage(canvasLanguage);
                         const nextWeb = isWebSandboxLanguage(nextLang);
+                        if (wasWeb && ideFiles.length > 0) {
+                          setIdeFiles(prev => prev.map(f => f.name === ideActiveFile ? { ...f, content: canvasContent } : f));
+                        }
+                        if (nextWeb) {
+                          const syncedHtml = ideFiles.find(f => f.name.toLowerCase() === 'index.html')?.content || canvasContent;
+                          if (!wasWeb && canvasContent.trim() && /<!doctype|<html/i.test(canvasContent)) {
+                            setIdeFiles([{ name: 'index.html', content: canvasContent }]);
+                            setIdeActiveFile('index.html');
+                          } else if (ideFiles.length > 0) {
+                            const active = ideFiles.find(f => f.name === ideActiveFile) || ideFiles[0];
+                            setIdeActiveFile(active.name);
+                            setCanvasContent(active.content);
+                          } else {
+                            setIdeFiles([{ name: 'index.html', content: syncedHtml }]);
+                            setIdeActiveFile('index.html');
+                          }
+                        }
+                        setCanvasLanguage(nextLang);
                         setCanvasLiveWeb(nextWeb);
                         if (nextWeb) setCanvasMode('split');
                       }} 
@@ -7103,6 +7160,28 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                   )}
                 </div>
 
+                {sandboxUndoStack.length > 0 && (
+                  <button
+                    onClick={handleIdeUndo}
+                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-amber-500/30 text-amber-300 hover:bg-amber-500/10 bg-[#111]' : 'border-amber-300 text-amber-700 hover:bg-amber-50 bg-white'}`}
+                    title="Undo Last AI Edit"
+                  >
+                    <RotateCcw size={11} /> Undo
+                  </button>
+                )}
+
+                <button
+                  onClick={() => setSandboxAutoApply(v => !v)}
+                  className={`hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${
+                    sandboxAutoApply
+                      ? (theme === 'dark' ? 'border-[#00ff9d]/30 text-[#00ff9d] bg-[#00ff9d]/10' : 'border-emerald-300 text-emerald-700 bg-emerald-50')
+                      : (theme === 'dark' ? 'border-[#444] text-[#aaa] bg-[#111]' : 'border-[#ccc] text-[#555] bg-white')
+                  }`}
+                  title={sandboxAutoApply ? "Instant Apply ON: AI edits appear live immediately (click to switch to Diff Review)" : "Diff Review ON: Inspect diffs before merging (click for Instant Apply)"}
+                >
+                  <span>{sandboxAutoApply ? 'Instant Apply' : 'Diff Review'}</span>
+                </button>
+
                 <button 
                   onClick={handleRunCode}
                   disabled={isCanvasRunning || isThinkingIde}
@@ -7140,9 +7219,10 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
               </div>
             </div>
             
-            <div className={`flex-1 relative overflow-hidden flex flex-col md:flex-row pb-[60px] ${theme === 'dark' ? 'bg-[#1a1a1a]' : 'bg-white'}`}>
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div className={`flex-1 relative min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row ${theme === 'dark' ? 'bg-[#1a1a1a]' : 'bg-white'}`}>
               {(showIdeHistory || showIdeChat || showIdeDatabase) && (
-                <div className={`w-full md:w-[350px] border-b md:border-b-0 md:border-r z-30 flex flex-col h-[400px] md:h-full transition-all duration-300 ${theme === 'dark' ? 'bg-[#0f0f0f] border-[#333]' : 'bg-[#f9f9f9] border-[#ddd]'}`}>
+                <div className={`w-full md:w-[350px] shrink-0 border-b md:border-b-0 md:border-r z-30 flex flex-col h-[340px] md:h-full transition-all duration-300 ${theme === 'dark' ? 'bg-[#0f0f0f] border-[#333]' : 'bg-[#f9f9f9] border-[#ddd]'}`}>
                   <div className={`flex p-1 border-b ${theme === 'dark' ? 'border-[#333]' : 'border-[#ddd]'}`}>
                     <button 
                       onClick={() => { setShowIdeChat(true); setShowIdeHistory(false); setShowIdeDatabase(false); }}
@@ -7818,8 +7898,9 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                 </div>
               )}
               
-              {/* AI Prompt Input Bar attached to bottom of IDE */}
-              <div className={`absolute bottom-0 left-0 right-0 p-3 flex justify-center z-20 border-t backdrop-blur-xl ${theme === 'dark' ? 'bg-[#111]/80 border-[#333]' : 'bg-white/80 border-[#ddd]'}`}>
+              {/* AI Prompt Input Bar cleanly docked below workspace with zero overlap */}
+              </div>
+              <div className={`shrink-0 p-3 flex justify-center z-20 border-t backdrop-blur-xl ${theme === 'dark' ? 'bg-[#111]/95 border-[#333]' : 'bg-white/95 border-[#ddd]'}`}>
                  <div className="w-full max-w-4xl mx-auto flex flex-col">
                    {ideSelectedFiles.length > 0 && (
                      <div className="flex gap-2 overflow-x-auto pb-2 px-4">
@@ -7856,7 +7937,7 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                         onChange={e => setIdePrompt(e.target.value)}
                         onKeyDown={e => { if(e.key === 'Enter') handleIdeSubmit() }}
                         disabled={isThinkingIde}
-                        placeholder={editingIdeMessageIndex !== null ? "Editing Sandbox prompt... Chat below will be removed." : (ideSelectedFiles.length > 0 ? "Tell AI what to do with these files & code..." : "Prompt AI to edit your code (e.g., 'Change this to loop 10 times')")}
+                        placeholder={editingIdeMessageIndex !== null ? "Editing Sandbox prompt... Chat below will be removed." : (ideSelectedFiles.length > 0 ? "Tell AI what to do with these files & code..." : "Prompt AI to build or edit your app (e.g., 'Build a modern invoice tracker')")}
                         className={`w-full bg-transparent border-none text-[15px] outline-none py-1 mr-2 ${theme === 'dark' ? 'text-white placeholder-gray-500' : 'text-black placeholder-gray-400'}`}
                       />
 
