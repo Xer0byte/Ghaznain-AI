@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import * as mammoth from 'mammoth';
+import * as XLSX from 'xlsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -417,12 +419,37 @@ export const AgentWorkspace: React.FC<AgentWorkspaceProps> = ({
   const handleAgentFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
+    const lower = file.name.toLowerCase();
+    let extracted = '';
+    try {
+      if (lower.endsWith('.docx')) {
+        const buf = await file.arrayBuffer();
+        const res = await mammoth.extractRawText({ arrayBuffer: buf });
+        extracted = res.value || '';
+      } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array' });
+        extracted = wb.SheetNames.map((name) => {
+          const sheet = wb.Sheets[name];
+          return `Sheet: ${name}\n${XLSX.utils.sheet_to_csv(sheet)}`;
+        }).join('\n\n');
+      } else if (
+        file.type.startsWith('text/') ||
+        /\.(txt|md|csv|json|ts|tsx|js|jsx|html|css|xml|yaml|yml|sql|py|log)$/i.test(lower)
+      ) {
+        extracted = await file.text();
+      } else {
+        extracted = `[Attached binary file: ${file.name} (${file.type || 'unknown'}, ${Math.round(file.size / 1024)} KB). Upload plain text, CSV, JSON, DOCX, XLSX, or Markdown for inline inspection.]`;
+      }
+    } catch (err: any) {
+      extracted = `[Unable to parse ${file.name}: ${err?.message || 'unsupported format'}]`;
+    }
     setAgentAttachedText((prev) =>
       prev
-        ? `${prev}\n\n--- ${file.name} ---\n${text.slice(0, 40000)}`
-        : `--- ${file.name} ---\n${text.slice(0, 40000)}`
+        ? `${prev}\n\n--- ${file.name} ---\n${extracted.slice(0, 40000)}`
+        : `--- ${file.name} ---\n${extracted.slice(0, 40000)}`
     );
+    e.target.value = '';
   };
 
   const handleCreateCustomAgent = (e: React.FormEvent) => {
@@ -594,7 +621,7 @@ export const AgentWorkspace: React.FC<AgentWorkspaceProps> = ({
 
   return (
     <div
-      className={`flex-1 flex flex-col h-full w-full overflow-y-auto pt-16 md:pt-8 pb-12 px-4 sm:px-6 md:px-10 ${
+      className={`flex-1 flex flex-col h-full w-full overflow-y-auto pt-6 pb-12 px-4 sm:px-6 md:px-10 ${
         isDark ? 'bg-black text-white' : 'bg-neutral-50 text-neutral-900'
       }`}
     >

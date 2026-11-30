@@ -519,8 +519,8 @@ RESPONSE: (your response)`;
                 key={m.id} 
                 className={`mb-3 w-fit max-w-[85%] p-3.5 rounded-2xl ${
                   isMe 
-                    ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 self-end rounded-br-sm' 
-                    : 'bg-purple-500/15 border border-purple-500/30 text-purple-300 self-start rounded-bl-sm'
+                    ? (theme === 'dark' ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 self-end rounded-br-sm' : 'bg-emerald-50 border border-emerald-200 text-emerald-950 self-end rounded-br-sm')
+                    : (theme === 'dark' ? 'bg-purple-500/15 border border-purple-500/30 text-purple-200 self-start rounded-bl-sm' : 'bg-purple-50 border border-purple-200 text-purple-950 self-start rounded-bl-sm')
                 }`}
               >
                 <div className="flex items-center gap-2 mb-1 text-[11px] uppercase font-bold tracking-wider opacity-70">
@@ -529,7 +529,7 @@ RESPONSE: (your response)`;
                 </div>
                 <p className="text-sm opacity-80 mb-1">{m.originalText}</p>
                 {m.translatedText && (
-                  <p className="text-base font-semibold leading-relaxed border-t border-white/10 pt-1.5 mt-1 text-white">
+                  <p className={`text-base font-semibold leading-relaxed border-t pt-1.5 mt-1 ${theme === 'dark' ? 'border-white/10 text-white' : 'border-black/10 text-black'}`}>
                     {m.translatedText}
                   </p>
                 )}

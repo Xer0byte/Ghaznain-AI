@@ -624,6 +624,65 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
     }
   };
 
+  const copyNotebookText = async (text: string, successMessage: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNoticeBanner({ message: successMessage, type: 'info' });
+    } catch {
+      setNoticeBanner({ message: 'Unable to access clipboard in this browser context.', type: 'error' });
+    }
+  };
+
+  const handleShareNotebookBriefing = () => {
+    const summaryText =
+      notebookSummary ||
+      sources.map((s) => `## ${s.title}\n${s.summary || s.content.slice(0, 600)}`).join('\n\n') ||
+      'Xer0byteLM Notebook — no sources loaded yet.';
+    copyNotebookText(summaryText, 'Notebook briefing copied to clipboard.');
+  };
+
+  const handleExtractEntityReport = async () => {
+    const activeSources = sources.filter((s) => s.selected);
+    const pool = activeSources.length > 0 ? activeSources : sources;
+    if (pool.length === 0) {
+      setNoticeBanner({ message: 'Add at least one source before extracting an Entity Report.', type: 'error' });
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const combined = pool
+        .map((s) => `### ${s.title}\n${s.content.slice(0, 4000)}`)
+        .join('\n\n')
+        .slice(0, 16000);
+      const res = await generateContentWithRetry({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Extract a structured Cross-Document Entity & Correlation Report from these sources. Include:\n1. Key People, Organizations & Technologies\n2. Metrics, Dates & Monetary Figures\n3. Cross-Document Correlations & Conflicts\n\nSOURCES:\n${combined}`,
+              },
+            ],
+          },
+        ],
+      });
+      const reportText = res.text?.trim() || 'No entities identified.';
+      const newNote = { title: 'Entity & Correlation Report', content: reportText };
+      if (user) {
+        await firestoreService.addNote(user.id, newNote);
+      } else {
+        setNotes((prev) => [{ id: Date.now().toString(), ...newNote }, ...prev]);
+      }
+      setActiveTab('notes');
+      setNoticeBanner({ message: 'Entity Report extracted and saved to Notes.', type: 'info' });
+    } catch (err: any) {
+      setNoticeBanner({ message: err?.message || 'Entity extraction failed.', type: 'error' });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const togglePlayPause = () => {
     if (!audioRef.current) return;
     if (isPlaying) {
@@ -815,10 +874,10 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
           </div>
 
           <div className="flex items-center gap-1 md:gap-2">
-             <button onClick={() => setShowGuide(!showGuide)} className={`p-2 rounded-lg transition-colors ${showGuide ? 'bg-blue-500/10 text-blue-500' : 'hover:bg-gray-100 dark:hover:bg-white/5'}`}>
+             <button onClick={() => setShowGuide(!showGuide)} className={`p-2 rounded-lg transition-colors ${showGuide ? 'bg-blue-500/10 text-blue-500' : 'hover:bg-gray-100 dark:hover:bg-white/5'}`} title="Toggle Neural Guide">
                <Sparkles size={20} />
              </button>
-             <button className="hidden sm:block p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors">
+             <button onClick={handleShareNotebookBriefing} className="hidden sm:block p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition-colors" title="Copy Notebook Summary to Share">
                <Share2 size={20} />
              </button>
           </div>
@@ -1025,8 +1084,20 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
                              <div className="mt-4 pt-4 border-t border-transparent group-hover:border-inherit flex justify-between items-center transition-all">
                                 <div className="text-[10px] opacity-40 uppercase font-bold tracking-widest">Neural Draft</div>
                                 <div className="flex items-center gap-2">
-                                  <button className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"><Share size={14} /></button>
-                                  <button className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"><Copy size={14} /></button>
+                                  <button
+                                    onClick={() => copyNotebookText(`${note.title}\n\n${note.content}`, 'Note formatted and copied to share!')}
+                                    className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"
+                                    title="Share Note"
+                                  >
+                                    <Share size={14} />
+                                  </button>
+                                  <button
+                                    onClick={() => copyNotebookText(note.content || note.title, 'Note copied to clipboard!')}
+                                    className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 transition-colors"
+                                    title="Copy Note"
+                                  >
+                                    <Copy size={14} />
+                                  </button>
                                 </div>
                              </div>
                           </div>
@@ -1073,7 +1144,13 @@ export default function NotebookUI({ theme, user }: { theme?: string, user?: any
                   <div className="bg-gradient-to-br from-blue-600 to-indigo-600 rounded-2xl p-5 text-white shadow-xl shadow-blue-500/20">
                      <div className="text-sm font-bold mb-2">Pro Analytics</div>
                      <p className="text-[10px] opacity-80 mb-4 font-medium leading-relaxed">Xer0byteLM identifies cross-document correlations and latent patterns in your neural network.</p>
-                     <button className="w-full bg-white text-blue-600 py-2 rounded-xl text-xs font-bold hover:bg-opacity-90 transition-all">Extract Entity Report</button>
+                     <button
+                       onClick={handleExtractEntityReport}
+                       disabled={isLoading || sources.length === 0}
+                       className="w-full bg-white text-blue-600 py-2 rounded-xl text-xs font-bold hover:bg-opacity-90 disabled:opacity-50 transition-all"
+                     >
+                       {isLoading ? 'Extracting Entities...' : 'Extract Entity Report'}
+                     </button>
                   </div>
                </div>
                <div className="p-4 border-t flex flex-col gap-4">

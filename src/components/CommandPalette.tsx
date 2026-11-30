@@ -2,8 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Search, Terminal, MessageSquare, Mic, Image as ImageIcon, 
-  Folder, Book, Settings, Key, Command, Moon, Sun, 
-  PlusCircle, RefreshCw, Trash2, BookOpen, HardDrive, Play, Briefcase 
+  Folder, Book, Settings, Moon, Sun, 
+  PlusCircle, RefreshCw, BookOpen, Briefcase, Music, GraduationCap, HardDrive, History, Home
 } from 'lucide-react';
 
 interface CommandItem {
@@ -72,9 +72,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const commandItems: CommandItem[] = [
     {
+      id: 'g-home',
+      title: 'Go to Workspace Home',
+      description: 'Open main launchpad & quick assistant prompt',
+      shortcut: 'G + H',
+      icon: Home,
+      category: 'Navigation',
+      onSelect: () => { setView('home'); onClose(); }
+    },
+    {
       id: 'g-chat',
       title: 'Go to Neural Chat',
-      description: 'Open conversational assistant',
+      description: 'Open conversational assistant window',
       shortcut: 'G + C',
       icon: MessageSquare,
       category: 'Navigation',
@@ -92,7 +101,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     {
       id: 'g-voice',
       title: 'Go to Voice AI Call',
-      description: 'Start live call voice stream screen',
+      description: 'Start live call voice stream window',
       shortcut: 'G + V',
       icon: Mic,
       category: 'Navigation',
@@ -101,11 +110,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     {
       id: 'g-imagine',
       title: 'Go to Imagine Studio',
-      description: 'Generate beautiful images with AI model',
+      description: 'Dedicated AI image generation studio',
       shortcut: 'G + M',
       icon: ImageIcon,
       category: 'Navigation',
       onSelect: () => { setView('imagine'); onClose(); }
+    },
+    {
+      id: 'g-music',
+      title: 'Go to Music Studio',
+      description: 'Compose audio tracks and instrumental loops',
+      icon: Music,
+      category: 'Navigation',
+      onSelect: () => { setView('music'); onClose(); }
+    },
+    {
+      id: 'g-learning',
+      title: 'Go to Guided Learning Studio',
+      description: 'Interactive step-by-step Socratic tutor window',
+      icon: GraduationCap,
+      category: 'Navigation',
+      onSelect: () => { setView('learning'); onClose(); }
     },
     {
       id: 'g-xer0',
@@ -117,6 +142,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onSelect: () => { setView('notebook'); onClose(); }
     },
     {
+      id: 'g-pedia',
+      title: 'Go to Xer0bytepedia',
+      description: 'Live grounded encyclopedia & web research window',
+      icon: Book,
+      category: 'Navigation',
+      onSelect: () => { setView('xer0bytepedia'); onClose(); }
+    },
+    {
       id: 'g-agents',
       title: 'Go to Agent & Commerce Hub',
       description: 'AI Agent Team, OneMAIL triage, SME & storefront builder',
@@ -124,6 +157,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: Briefcase,
       category: 'Navigation',
       onSelect: () => { setView('agents'); onClose(); }
+    },
+    {
+      id: 'g-files',
+      title: 'Go to Files & Assets Hub',
+      description: 'Browse uploaded attachments, sandbox files & media',
+      icon: HardDrive,
+      category: 'Navigation',
+      onSelect: () => { setView('files'); onClose(); }
+    },
+    {
+      id: 'g-projects',
+      title: 'Go to Saved Projects',
+      description: 'Manage and launch saved sandbox apps & codebases',
+      icon: Folder,
+      category: 'Navigation',
+      onSelect: () => { setView('projects'); onClose(); }
+    },
+    {
+      id: 'g-history',
+      title: 'Go to Conversation History',
+      description: 'Browse and reopen past neural threads',
+      icon: History,
+      category: 'Navigation',
+      onSelect: () => { setView('history'); onClose(); }
     },
     {
       id: 'action-new',

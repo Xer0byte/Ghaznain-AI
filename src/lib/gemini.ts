@@ -323,25 +323,135 @@ export async function generateTTS(text: string) {
   return URL.createObjectURL(blob);
 }
 
-export async function generateMusic(prompt: string, isFullTrack: boolean = false) {
-  const response = await fetch("/api/gemini/music", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt, isFullTrack }),
-  });
-  const data = await response.json();
-  if (!response.ok || !data.dataUrl) {
-    throw new Error(data.error || "Music generation failed");
+export function synthesizeProceduralAudioUrl(prompt: string, durationSec: number = 14): string {
+  const sampleRate = 22050;
+  const clampedDuration = Math.max(8, Math.min(28, durationSec));
+  const numSamples = Math.floor(sampleRate * clampedDuration);
+  const headerSize = 44;
+  const buffer = new ArrayBuffer(headerSize + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeString = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeString(0, "RIFF");
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeString(8, "WAVE");
+  writeString(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeString(36, "data");
+  view.setUint32(40, numSamples * 2, true);
+
+  const lower = prompt.toLowerCase();
+  const isUpbeat = /cyberpunk|synthwave|bass|electronic|energetic|fast|edm|rock/.test(lower);
+  const isAmbient = /ambient|calm|chill|lofi|lo-fi|relax|meditation|sleep|study/.test(lower);
+  const bpm = isUpbeat ? 118 : isAmbient ? 76 : 96;
+  const beatDur = 60 / bpm;
+
+  // Hash prompt slightly for musical key variation
+  let hash = 0;
+  for (let i = 0; i < lower.length; i++) {
+    hash = (hash * 31 + lower.charCodeAt(i)) % 997;
   }
-  const b64 = data.dataUrl.split(",")[1];
-  const mime = data.dataUrl.split(";")[0].split(":")[1] || "audio/wav";
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  const baseSemitoneShift = (hash % 7) - 3;
+  const shiftFreq = (f: number) => f * Math.pow(2, baseSemitoneShift / 12);
+
+  // Minor/Major harmonic chord progression (i - VI - III - VII or I - V - vi - IV)
+  const chords = isUpbeat
+    ? [
+        [220.0, 261.63, 329.63],
+        [174.61, 220.0, 261.63],
+        [196.0, 246.94, 293.66],
+        [164.81, 196.0, 246.94],
+      ]
+    : [
+        [261.63, 329.63, 392.0],
+        [196.0, 246.94, 293.66],
+        [220.0, 261.63, 329.63],
+        [174.61, 220.0, 261.63],
+      ];
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const beatIndex = Math.floor(t / beatDur);
+    const barIndex = Math.floor(beatIndex / 4) % chords.length;
+    const chord = chords[barIndex];
+    const stepPos = (t % (beatDur / 2)) / (beatDur / 2);
+
+    // Warm harmonic pad + bass + arpeggio voice
+    let pad = 0;
+    for (let c = 0; c < chord.length; c++) {
+      const f = shiftFreq(chord[c]);
+      pad += Math.sin(2 * Math.PI * f * t) * 0.22;
+      pad += Math.sin(2 * Math.PI * f * 1.003 * t) * 0.08;
+    }
+
+    const bassFreq = shiftFreq(chord[0] / 2);
+    const bassEnv = Math.exp(-3.2 * ((t % beatDur) / beatDur));
+    const bass = Math.sin(2 * Math.PI * bassFreq * t) * 0.32 * bassEnv;
+
+    const arpNote = shiftFreq(chord[beatIndex % chord.length] * (isUpbeat ? 2 : 1.5));
+    const arpEnv = Math.exp(-4.5 * stepPos);
+    const arp = Math.sin(2 * Math.PI * arpNote * t) * 0.16 * arpEnv;
+
+    // Gentle fade in/out
+    const fadeIn = Math.min(1, t / 0.8);
+    const fadeOut = Math.min(1, Math.max(0, (clampedDuration - t) / 1.2));
+    const sample = Math.max(-0.95, Math.min(0.95, (pad + bass + arp) * fadeIn * fadeOut));
+    view.setInt16(44 + i * 2, Math.floor(sample * 22000), true);
   }
-  const blob = new Blob([bytes], { type: mime });
+
+  const blob = new Blob([buffer], { type: "audio/wav" });
   return URL.createObjectURL(blob);
+}
+
+export async function generateMusicWithMeta(
+  prompt: string,
+  isFullTrack: boolean = false
+): Promise<{ audioUrl: string; source: 'lyria' | 'synth'; note?: string }> {
+  try {
+    const response = await fetch("/api/gemini/music", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, isFullTrack }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data.dataUrl) {
+      const b64 = data.dataUrl.split(",")[1];
+      const mime = data.dataUrl.split(";")[0].split(":")[1] || "audio/wav";
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mime });
+      return {
+        audioUrl: URL.createObjectURL(blob),
+        source: 'lyria',
+      };
+    }
+    throw new Error(data.error || "Lyria audio endpoint unavailable");
+  } catch (err: any) {
+    console.warn("Neural music model unavailable, rendering Web Audio synth arrangement:", err?.message || err);
+    return {
+      audioUrl: synthesizeProceduralAudioUrl(prompt, isFullTrack ? 22 : 14),
+      source: 'synth',
+      note: err?.message ? `Neural Music API unavailable (${err.message}). Rendered procedural synth audio instead.` : undefined,
+    };
+  }
+}
+
+export async function generateMusic(prompt: string, isFullTrack: boolean = false) {
+  const result = await generateMusicWithMeta(prompt, isFullTrack);
+  return result.audioUrl;
 }
 
 export async function enhancePrompt(promptText: string): Promise<string> {

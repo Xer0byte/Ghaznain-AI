@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, RotateCcw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail, Monitor, Tablet, Smartphone, Terminal } from 'lucide-react';
+import { Search, File as FileIcon, MessageSquare, Mic, Image as ImageIcon, Folder, Clock, Settings, X, Plus, Send, Book, Menu, HardDrive, Edit2, Pin, Trash2, MoreVertical, Lock, Check, ChevronDown, Wrench, PenTool, Music, BookOpen, Copy, Share, RefreshCw, RotateCcw, ThumbsUp, ThumbsDown, Volume2, Activity, MapPin, Eye, EyeOff, UserPlus, Play, Paperclip, WifiOff, ExternalLink, CheckCircle, Flame, Maximize, Minimize, ArrowUp, Clipboard, Sparkles, Download, Archive, Cpu, Globe, Brain, Briefcase, ArrowLeft, Mail, Monitor, Tablet, Smartphone, Terminal, GraduationCap, HelpCircle, Keyboard, Upload } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/cjs/styles/prism';
 import { auth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut, db, firebaseAppConfig } from './firebase';
-import { generateContentWithRetry, generateContentStreamWithRetry, generateImage, generateMusic } from './lib/gemini';
+import { generateContentWithRetry, generateContentStreamWithRetry, generateImage, generateMusic, generateMusicWithMeta } from './lib/gemini';
 import { firestoreService } from './services/firestoreService';
 import { copyToClipboard, getUnrarExtractor, truncateText, getGeminiCompatibleMimeType, prepareCleanHistory, isTextFile, downloadExcelFile, downloadWordFile, downloadTextFile, extractFilesFromMarkdown, extractUrlsFromText, fetchWebUrlsData, formatWebUrlsForPrompt, isWebsiteCloneIntent } from './lib/utils';
 import { buildSandboxPreviewHtml, extractPrimaryCodeBlock, isWebSandboxLanguage, mergeSandboxFiles, parseSandboxFileBlocks, SandboxFile } from './lib/sandbox';
@@ -24,8 +24,28 @@ import { CommandPalette } from './components/CommandPalette';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { VoiceWaveVisualizer } from './components/VoiceWaveVisualizer';
 import { AgentWorkspace } from './components/AgentWorkspace';
+import { FeatureWindowBar } from './components/FeatureWindowBar';
 import { STARTER_TEMPLATES } from './lib/templates';
 import { createDefaultWorkspaceState, DbTableSchema, exportFullStackWorkspaceZip } from './lib/platformTypes';
+
+function toTimestampMs(val: any): number | null {
+  if (!val) return null;
+  if (typeof val === 'number' && !Number.isNaN(val)) return val;
+  if (typeof val?.toMillis === 'function') {
+    const ms = val.toMillis();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (val instanceof Date) {
+    const ms = val.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof val === 'string') {
+    const ms = new Date(val).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return null;
+}
 
 const CustomAlert = ({ message, onClose, theme }: { message: string, onClose: () => void, theme: string }) => (
   <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -550,7 +570,7 @@ Generate the exact next response to send to the User as Xer0byte AI. Follow thes
   };
 
   return (
-    <div className={`w-full max-w-6xl mx-auto p-4 md:p-8 pt-20 md:pt-24 h-full flex flex-col ${theme === 'dark' ? 'text-white' : 'text-black'}`}>
+    <div className={`w-full max-w-6xl mx-auto p-4 md:p-8 pt-6 flex-1 min-h-0 overflow-y-auto flex flex-col ${theme === 'dark' ? 'text-white' : 'text-black'}`}>
       {alertModal.isOpen && <CustomAlert message={alertModal.message} theme={theme} onClose={() => setAlertModal({isOpen: false, message: ''})} />}
       {confirmModal.isOpen && <CustomConfirm message={confirmModal.message} theme={theme} onConfirm={confirmModal.onConfirm} onCancel={() => setConfirmModal({...confirmModal, isOpen: false})} />}
       
@@ -639,7 +659,7 @@ Generate the exact next response to send to the User as Xer0byte AI. Follow thes
                       {conv.title}
                     </div>
                     <div className="text-xs opacity-60">User: {conv.userName}</div>
-                    <div className="text-xs opacity-60 mt-1">{conv.updatedAt ? new Date(conv.updatedAt.seconds * 1000).toLocaleString() : 'N/A'}</div>
+                    <div className="text-xs opacity-60 mt-1">{(() => { const ms = toTimestampMs(conv.updatedAt || conv.createdAt); return ms ? new Date(ms).toLocaleString() : 'N/A'; })()}</div>
                   </div>
                 ))}
                 {conversations.length === 0 && <div className="p-10 opacity-30 text-center">No conversations found</div>}
@@ -656,7 +676,7 @@ Generate the exact next response to send to the User as Xer0byte AI. Follow thes
                     {convMessages.map((msg) => (
                       <div key={msg.id || Math.random()} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div className={`max-w-[80%] rounded-2xl px-5 py-3 ${msg.role === 'user' ? (theme === 'dark' ? 'bg-[#333] text-white' : 'bg-[#e0e0e0] text-black') : (theme === 'dark' ? 'bg-transparent text-white' : 'bg-transparent text-black')}`}>
-                          <div className="text-xs opacity-50 mb-1">{msg.role === 'user' ? 'User' : 'AI'} - {msg.timestamp ? new Date(msg.timestamp.seconds * 1000).toLocaleString() : 'N/A'}</div>
+                          <div className="text-xs opacity-50 mb-1">{msg.role === 'user' ? 'User' : 'AI'} - {(() => { const ms = toTimestampMs(msg.timestamp); return ms ? new Date(ms).toLocaleString() : 'N/A'; })()}</div>
                           <div className="whitespace-pre-wrap">{msg.text}</div>
                         </div>
                       </div>
@@ -954,8 +974,13 @@ Generate the exact next response to send to the User as Xer0byte AI. Follow thes
                 const filtered = joinedConversations.filter(conv => {
                   let match = true;
                   if (adminConvSearchDate) {
-                    const convDate = new Date(conv.updatedAt).toISOString().split('T')[0];
-                    if (convDate !== adminConvSearchDate) match = false;
+                    const ms = toTimestampMs(conv.updatedAt || conv.createdAt);
+                    if (!ms) {
+                      match = false;
+                    } else {
+                      const convDate = new Date(ms).toISOString().split('T')[0];
+                      if (convDate !== adminConvSearchDate) match = false;
+                    }
                   }
                   if (adminConvUserSearch) {
                     const searchLower = adminConvUserSearch.toLowerCase();
@@ -985,7 +1010,7 @@ Generate the exact next response to send to the User as Xer0byte AI. Follow thes
                         </div>
                         <div className="text-xs opacity-50 mt-1 flex justify-between gap-2">
                           <span className="truncate">User: {conv.userName}</span>
-                          <span className="shrink-0">{conv.updatedAt ? new Date(conv.updatedAt.seconds * 1000).toLocaleDateString() : 'N/A'}</span>
+                          <span className="shrink-0">{(() => { const ms = toTimestampMs(conv.updatedAt || conv.createdAt); return ms ? new Date(ms).toLocaleDateString() : 'N/A'; })()}</span>
                         </div>
                       </div>
                     ))}
@@ -1677,7 +1702,7 @@ export default function App() {
     const saved = localStorage.getItem('xer0byteTheme');
     return (saved as 'dark' | 'light') || 'dark';
   });
-  const [view, setView] = useState<'home' | 'chat' | 'history' | 'imagine' | 'voice' | 'projects' | 'xer0bytepedia' | 'admin' | 'ide' | 'notebook' | 'agents'>(() => {
+  const [view, setView] = useState<'home' | 'chat' | 'history' | 'imagine' | 'music' | 'learning' | 'files' | 'voice' | 'projects' | 'xer0bytepedia' | 'admin' | 'ide' | 'notebook' | 'agents'>(() => {
     const saved = localStorage.getItem('xer0byteView');
     return (saved as any) || 'home';
   });
@@ -1709,6 +1734,38 @@ export default function App() {
   const [inputText, setInputText] = useState('');
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isEnhancingIde, setIsEnhancingIde] = useState(false);
+
+  // Isolated Dedicated Feature Window States
+  const [imaginePrompt, setImaginePrompt] = useState('');
+  const [imagineError, setImagineError] = useState('');
+  const [imagineRefImage, setImagineRefImage] = useState<{ data: string; mimeType: string; name: string } | null>(null);
+
+  const [musicPrompt, setMusicPrompt] = useState('');
+  const [musicGenre, setMusicGenre] = useState<'Ambient Synthwave' | 'Cinematic Orchestral' | 'Lo-Fi Study Beats' | 'Cyberpunk Bass' | 'Acoustic Calm'>('Ambient Synthwave');
+  const [musicFullTrack, setMusicFullTrack] = useState(false);
+  const [isGeneratingMusic, setIsGeneratingMusic] = useState(false);
+  const [musicError, setMusicError] = useState('');
+  const [generatedTracks, setGeneratedTracks] = useState<Array<{ id: string; prompt: string; genre: string; audioUrl: string; source: 'lyria' | 'synth'; note?: string; createdAt: number }>>([]);
+
+  const [learningTopic, setLearningTopic] = useState('');
+  const [learningLevel, setLearningLevel] = useState<'Beginner' | 'Intermediate' | 'Advanced'>('Beginner');
+  const [learningMessages, setLearningMessages] = useState<Array<{ id: string; role: 'user' | 'ai'; text: string }>>([]);
+  const [learningInput, setLearningInput] = useState('');
+  const [isLearningThinking, setIsLearningThinking] = useState(false);
+
+  const [pediaQuery, setPediaQuery] = useState('');
+  const [pediaArticle, setPediaArticle] = useState<{ title: string; content: string; sources: Array<{ title: string; uri: string }>; updatedAt: number } | null>(null);
+  const [pediaLoading, setPediaLoading] = useState(false);
+  const [pediaError, setPediaError] = useState('');
+  const [pediaHistory, setPediaHistory] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('xer0bytePediaHistory');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [previewProject, setPreviewProject] = useState<{ id?: string; _id?: string; name: string; description: string; content: string } | null>(null);
   const [pendingCodeUpdate, setPendingCodeUpdate] = useState<{
     oldCode: string;
     newCode: string;
@@ -2351,7 +2408,8 @@ export default function App() {
     userMenu: false,
     tasks: false,
     createProject: false,
-    upgradePro: false
+    upgradePro: false,
+    help: false
   });
 
   const [upgradeStep, setUpgradeStep] = useState<'plans' | 'payment'>('plans');
@@ -2638,13 +2696,13 @@ export default function App() {
     if (settings.autoScroll && !showScrollBottom) {
       scrollToBottom(false);
     }
-  }, [messages.length, messages[messages.length - 1]?.text.length, isThinking, settings.autoScroll, showScrollBottom, scrollToBottom]);
+  }, [messages.length, messages[messages.length - 1]?.text?.length, isThinking, settings.autoScroll, showScrollBottom, scrollToBottom]);
 
   useEffect(() => {
     if (settings.autoScroll && !showIdeScrollBottom && view === 'ide') {
       scrollToIdeBottom(false);
     }
-  }, [ideMessages.length, ideMessages[ideMessages.length - 1]?.text.length, isThinkingIde, settings.autoScroll, showIdeScrollBottom, view, scrollToIdeBottom]);
+  }, [ideMessages.length, ideMessages[ideMessages.length - 1]?.text?.length, isThinkingIde, settings.autoScroll, showIdeScrollBottom, view, scrollToIdeBottom]);
 
 
   useEffect(() => {
@@ -2743,8 +2801,8 @@ export default function App() {
     lastWeek.setDate(lastWeek.getDate() - 7);
 
     convs.forEach(conv => {
-      const ts = conv.updatedAt?.seconds ? conv.updatedAt : (conv.createdAt?.seconds ? conv.createdAt : null);
-      const convDate = ts ? new Date(ts.seconds * 1000) : new Date(conv.created_at || conv.updated_at || conv.createdAt || conv.updatedAt || Date.now());
+      const ms = toTimestampMs(conv.updatedAt || conv.createdAt || conv.created_at || conv.updated_at) ?? Date.now();
+      const convDate = new Date(ms);
       convDate.setHours(0, 0, 0, 0);
 
       if (convDate.getTime() === today.getTime()) {
@@ -3964,10 +4022,13 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
         let audioUrl: string | undefined = undefined;
         
         if (isVoiceResponse) {
-          // You can implement client-side browser TTS here.
           if ('speechSynthesis' in window) {
-            const utterance = new SpeechSynthesisUtterance(fullAiText);
-            window.speechSynthesis.speak(utterance);
+            window.speechSynthesis.cancel();
+            const spokenClean = fullAiText.replace(/```[\s\S]*?```/g, ' code block ').replace(/[*#_`~>]/g, '').trim();
+            if (spokenClean) {
+              const utterance = new SpeechSynthesisUtterance(spokenClean);
+              window.speechSynthesis.speak(utterance);
+            }
           }
         }
 
@@ -4011,15 +4072,16 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
     }
   };
 
-  const handleGenerateImage = async () => {
+  const handleGenerateImage = async (customPrompt?: string, customFiles?: any[]) => {
     const now = Date.now();
     if (isSendingRef.current || isGeneratingImage || (now - lastSendTimeRef.current < 1000)) return;
     
-    const prompt = inputText.trim();
+    const prompt = (typeof customPrompt === 'string' ? customPrompt : imaginePrompt).trim();
     if (!prompt) return;
     
     isSendingRef.current = true;
     lastSendTimeRef.current = now;
+    setImagineError('');
 
     if (!user) {
       setModals(prev => ({ ...prev, signIn: true }));
@@ -4028,23 +4090,23 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
     }
     
     if (user.plan === 'free') {
-      const now = new Date();
-      const lastReset = user.lastImageReset?.seconds ? new Date(user.lastImageReset.seconds * 1000) : new Date(user.lastImageReset || 0);
-      const isSameDay = now.toDateString() === lastReset.toDateString();
+      const nowDate = new Date();
+      const lastResetMs = toTimestampMs(user.lastImageReset) ?? 0;
+      const lastReset = new Date(lastResetMs);
+      const isSameDay = nowDate.toDateString() === lastReset.toDateString();
       
-      let count = isSameDay ? (user.dailyImageCount || 0) : 0;
+      const count = isSameDay ? (user.dailyImageCount || 0) : 0;
       
       if (count >= 4) {
-        setAlertModal({ isOpen: true, message: "Daily limit reached. Free users can generate 4 images per day. Please upgrade to SuperXer0byte for unlimited generation." });
+        setImagineError("Daily limit reached. Free users can generate 4 images per day. Upgrade to SuperXer0byte for unlimited generation.");
         isSendingRef.current = false;
         return;
       }
       
-      // Update local and firestore count
       const newCount = count + 1;
       await firestoreService.updateUserProfile(user.id, { 
         dailyImageCount: newCount,
-        lastImageReset: isSameDay ? undefined : serverTimestamp() // Only update timestamp if it's a new day
+        lastImageReset: isSameDay ? undefined : serverTimestamp()
       });
       setUser(prev => prev ? { ...prev, dailyImageCount: newCount, lastImageReset: isSameDay ? prev.lastImageReset : { seconds: Math.floor(Date.now()/1000) } } : null);
     }
@@ -4055,22 +4117,23 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
     
     let activeConvId = currentConversationId;
     if (!activeConvId && user) {
-        try {
-          const newConv = await firestoreService.createConversation(user.id, `Pic Gen: ${prompt.substring(0, 20)}...`, false);
-          if (newConv) {
-            activeConvId = newConv.id;
-            setCurrentConversationId(newConv.id);
-          }
-        } catch (e) { console.error(e); }
+      try {
+        const newConv = await firestoreService.createConversation(user.id, `Pic Gen: ${prompt.substring(0, 20)}...`, false);
+        if (newConv) {
+          activeConvId = newConv.id;
+          setCurrentConversationId(newConv.id);
+        }
+      } catch (e) { console.error(e); }
     }
 
-    const currentFiles = [...selectedFiles];
-    setInputText('');
-    setSelectedFiles([]);
+    const currentFiles = Array.isArray(customFiles) ? customFiles : (imagineRefImage ? [imagineRefImage] : []);
+    if (typeof customPrompt !== 'string') {
+      setImaginePrompt('');
+    }
 
     let base64ImageToEdit = undefined;
     let mimeTypeToEdit = undefined;
-    const imageFile = currentFiles.find(f => f.mimeType && f.mimeType.startsWith('image/'));
+    const imageFile = currentFiles.find(f => f?.mimeType && f.mimeType.startsWith('image/'));
     if (imageFile) {
       const b64Parts = imageFile.data.split(',');
       base64ImageToEdit = b64Parts.length > 1 ? b64Parts[1] : b64Parts[0];
@@ -4078,7 +4141,6 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
     }
 
     try {
-      // Use Gemini for image generation if possible, else fallback to pollinations
       let imageUrl = "";
       try {
         imageUrl = await generateImage(finalPrompt, aspectRatio, base64ImageToEdit, mimeTypeToEdit);
@@ -4088,11 +4150,9 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
       }
       
       const compressedImageUrl = await compressImageIfNeeded(imageUrl);
-      
       setGeneratedImage(compressedImageUrl);
-      setRecentGenerations(prev => [compressedImageUrl, ...prev].slice(0, 10));
+      setRecentGenerations(prev => [compressedImageUrl, ...prev].slice(0, 12));
 
-      // Save to conversation history
       if (activeConvId) {
         await firestoreService.addMessage(user.id, activeConvId, {
           role: 'user',
@@ -4106,17 +4166,136 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
       }
     } catch (error: any) {
       console.error("Image generation error:", error);
-      setAlertModal({ isOpen: true, message: "Failed to generate image. Please try again later." });
+      setImagineError(error?.message || "Failed to generate image. Please try again.");
     } finally {
       setIsGeneratingImage(false);
       isSendingRef.current = false;
     }
   };
 
+  const handleGenerateMusicTrack = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const prompt = musicPrompt.trim();
+    if (!prompt || isGeneratingMusic) return;
+    if (!user) {
+      setModals(prev => ({ ...prev, signIn: true }));
+      return;
+    }
+    const hasPro = user.role === 'admin' || user.plan === 'pro' || user.plan === 'business_pro';
+    if (!hasPro) {
+      setModals(prev => ({ ...prev, upgradePro: true }));
+      return;
+    }
+    setIsGeneratingMusic(true);
+    setMusicError('');
+    try {
+      const fullMusicPrompt = `${musicGenre} track: ${prompt}`;
+      const result = await generateMusicWithMeta(fullMusicPrompt, musicFullTrack);
+      const track = {
+        id: `trk_${Date.now()}`,
+        prompt,
+        genre: musicGenre,
+        audioUrl: result.audioUrl,
+        source: result.source,
+        note: result.note,
+        createdAt: Date.now(),
+      };
+      setGeneratedTracks(prev => [track, ...prev]);
+      setMusicPrompt('');
+    } catch (err: any) {
+      setMusicError(err?.message || 'Unable to generate music track.');
+    } finally {
+      setIsGeneratingMusic(false);
+    }
+  };
+
+  const handleLearningSend = async (overrideText?: string) => {
+    const prompt = (typeof overrideText === 'string' ? overrideText : learningInput).trim();
+    if (!prompt || isLearningThinking) return;
+    if (!user) {
+      setModals(prev => ({ ...prev, signIn: true }));
+      return;
+    }
+    const userEntry = { id: `learn_u_${Date.now()}`, role: 'user' as const, text: prompt };
+    const aiId = `learn_a_${Date.now()}`;
+    setLearningMessages(prev => [...prev, userEntry, { id: aiId, role: 'ai', text: '' }]);
+    if (typeof overrideText !== 'string') setLearningInput('');
+    setIsLearningThinking(true);
+
+    try {
+      const historyPayload = [...learningMessages, userEntry].slice(-12).map(m => ({
+        role: m.role === 'ai' ? 'model' : 'user',
+        parts: [{ text: m.text }],
+      }));
+      const stream = await generateContentStreamWithRetry({
+        model: 'gemini-4-hydrogen',
+        systemInstruction: `You are Xer0byte Guided Learning Tutor. Level: ${learningLevel}. Active Topic: ${learningTopic || 'General Mastery'}. Teach interactively step-by-step: explain one crisp concept at a time with clear examples/code, ask a quick check question or offer concrete next exercises. Never dump a wall of text unless asked.`,
+        contents: historyPayload,
+      });
+      let acc = '';
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          acc += chunk.text;
+          setLearningMessages(prev => prev.map(m => m.id === aiId ? { ...m, text: acc } : m));
+        }
+      }
+      if (!acc) {
+        setLearningMessages(prev => prev.map(m => m.id === aiId ? { ...m, text: 'Let us explore that step by step—what specific part would you like to focus on?' } : m));
+      }
+    } catch (err: any) {
+      setLearningMessages(prev => prev.map(m => m.id === aiId ? { ...m, text: `Unable to continue lesson: ${err?.message || 'Connection error'}` } : m));
+    } finally {
+      setIsLearningThinking(false);
+    }
+  };
+
+  const handlePediaSearch = async (customQuery?: string) => {
+    const query = (typeof customQuery === 'string' ? customQuery : pediaQuery).trim();
+    if (!query || pediaLoading) return;
+    if (!user) {
+      setModals(prev => ({ ...prev, signIn: true }));
+      return;
+    }
+    setPediaLoading(true);
+    setPediaError('');
+    try {
+      const detectedUrls = extractUrlsFromText(query, 2);
+      let webContext = '';
+      if (detectedUrls.length > 0) {
+        const res = await fetchWebUrlsData(detectedUrls);
+        webContext = formatWebUrlsForPrompt(res, { includeRawHtml: false, cloneMode: false });
+      }
+      const response = await generateContentWithRetry({
+        model: 'gemini-4-hydrogen',
+        tools: [{ googleSearch: {} }],
+        systemInstruction: 'You are Xer0bytepedia, an authoritative digital encyclopedia. Write a comprehensive, structured reference article with Markdown headings (Overview, Core Mechanics / History, Real-World Applications, Key Facts Table, Related Topics). Keep factual precision high.',
+        contents: [{
+          role: 'user',
+          parts: [{ text: webContext ? `Encyclopedia Query: ${query}\n\nExtracted Reference URL Content:\n${webContext}` : `Write an encyclopedia reference article for: ${query}` }]
+        }]
+      });
+      const content = response.text?.trim() || 'No reference article returned.';
+      setPediaArticle({
+        title: query,
+        content,
+        sources: Array.isArray(response.sources) ? response.sources : [],
+        updatedAt: Date.now(),
+      });
+      setPediaHistory(prev => {
+        const next = [query, ...prev.filter(q => q.toLowerCase() !== query.toLowerCase())].slice(0, 8);
+        try { localStorage.setItem('xer0bytePediaHistory', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    } catch (err: any) {
+      setPediaError(err?.message || 'Unable to query Xer0bytepedia right now.');
+    } finally {
+      setPediaLoading(false);
+    }
+  };
+
   const handleNewChat = () => {
     setCurrentConversationId(null);
     setMessages([]);
-    setConversations([]); // This will be repopulated by subscription
     setView('home');
     setUsedSearchThisTurn(false);
   };

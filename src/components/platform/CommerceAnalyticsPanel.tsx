@@ -108,9 +108,12 @@ export const CommerceAnalyticsPanel: React.FC<CommerceAnalyticsPanelProps> = ({
     { label: 'Deploys', count: workspace.deployments.length },
   ];
 
+  const [socialError, setSocialError] = useState('');
+
   const handleGenerateSocialPost = async () => {
     if (!socialTopic.trim() || isGenPost) return;
     setIsGenPost(true);
+    setSocialError('');
     try {
       const res = await generateContentWithRetry({
         model: 'gemini-4-hydrogen',
@@ -137,8 +140,8 @@ export const CommerceAnalyticsPanel: React.FC<CommerceAnalyticsPanelProps> = ({
       onUpdateWorkspace((prev) => ({ ...prev, socialPosts: [post, ...prev.socialPosts] }));
       onLogActivity('agent', 'Drafted Social Post', `${socialPlatform}: ${post.title}`);
       setSocialTopic('');
-    } catch {
-      // Fallback safely if JSON parse fails
+    } catch (err: any) {
+      setSocialError(err?.message || 'Unable to generate social post. Please try again.');
     } finally {
       setIsGenPost(false);
     }
@@ -295,6 +298,11 @@ app.post('/api/checkout/create-session', async (req, res) => {
                 Draft with Muse
               </button>
             </div>
+            {socialError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                {socialError}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

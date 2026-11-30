@@ -90,9 +90,10 @@ interface ChatMessageProps {
   onRetry?: (index: number) => void;
   isThinking?: boolean;
   compact?: boolean;
+  wrapCode?: boolean;
 }
 
-const CodeBlock = ({ children, lang, theme }: { children: string; lang: string; theme: string }) => {
+const CodeBlock = ({ children, lang, theme, wrapCode = false }: { children: string; lang: string; theme: string; wrapCode?: boolean }) => {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -140,6 +141,7 @@ const CodeBlock = ({ children, lang, theme }: { children: string; lang: string; 
           style={theme === 'dark' ? vscDarkPlus : prism}
           language={lang || 'plaintext'}
           PreTag="div"
+          wrapLongLines={wrapCode}
           customStyle={{
             margin: 0,
             borderRadius: '0px', 
@@ -159,7 +161,7 @@ const CodeBlock = ({ children, lang, theme }: { children: string; lang: string; 
   );
 };
 
-const MemoizedMarkdown = React.memo(({ content, theme }: { content: string; theme: string }) => {
+const MemoizedMarkdown = React.memo(({ content, theme, wrapCode = false }: { content: string; theme: string; wrapCode?: boolean }) => {
   return (
     <ReactMarkdown 
       remarkPlugins={[remarkGfm]}
@@ -172,7 +174,7 @@ const MemoizedMarkdown = React.memo(({ content, theme }: { content: string; them
           
           if (!isInline) {
             return (
-              <CodeBlock lang={lang || 'plaintext'} theme={theme}>
+              <CodeBlock lang={lang || 'plaintext'} theme={theme} wrapCode={wrapCode}>
                 {String(children).replace(/\n$/, '')}
               </CodeBlock>
             );
@@ -208,13 +210,14 @@ const MemoizedMarkdown = React.memo(({ content, theme }: { content: string; them
 const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(({ 
   msg, i, messagesLength, theme, user, copyToClipboard, 
   setAlertModal, setInputText, setCanvasLanguage, setCanvasContent, 
-  setCanvasActiveProjectId, setView, setModals, onOpenInSandbox, handleEdit, onRetry, compact = false
+  setCanvasActiveProjectId, setView, setModals, onOpenInSandbox, handleEdit, onRetry, compact = false, wrapCode = false
 }, ref) => {
   const isAI = msg.role === 'ai';
   const [isZipping, setIsZipping] = useState(false);
   const [isThinkingOpen, setIsThinkingOpen] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [showArtifactPreview, setShowArtifactPreview] = useState(false);
+  const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
   
   const extractedFiles = useMemo(() => {
     if (!isAI || !msg.text) return [];
@@ -319,7 +322,7 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                 ? 'bg-[#111] border-[#222] shadow-xl text-[#eee]' 
                 : 'bg-white border-[#eee] shadow-md text-[#111]')
         }`}>
-          {msg.text.startsWith('[SANDBOX]') && msg.role === 'user' && (
+          {Boolean(msg.text?.startsWith('[SANDBOX]')) && msg.role === 'user' && (
              <div className="flex items-center gap-1.5 opacity-60 text-[10px] uppercase font-bold tracking-widest mb-3"><PenTool size={10}/> Sandbox Instruction</div>
           )}
           {msg.imageUrl && (
@@ -411,13 +414,13 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                   )}
                 </div>
               )}
-              {msg.text.startsWith('--- SANDBOX UPDATE ---') ? (
+              {msg.text?.startsWith('--- SANDBOX UPDATE ---') ? (
                 <div className="flex flex-col gap-3">
                    <div className="flex items-center gap-1.5 text-[#00ff9d] text-[10px] uppercase font-bold tracking-widest border-b border-[#00ff9d]/20 pb-2"><CheckCircle size={10}/> System Updated</div>
-                   <MemoizedMarkdown content={displayMessageText.replace('--- SANDBOX UPDATE ---', '').trim()} theme={theme} />
+                   <MemoizedMarkdown content={displayMessageText.replace('--- SANDBOX UPDATE ---', '').trim()} theme={theme} wrapCode={wrapCode} />
                 </div>
               ) : (
-                <MemoizedMarkdown content={displayMessageText.replace('[SANDBOX]', '').trim()} theme={theme} />
+                <MemoizedMarkdown content={displayMessageText.replace('[SANDBOX]', '').trim()} theme={theme} wrapCode={wrapCode} />
               )}
               
               {parsedTables.map((tbl: any) => (
@@ -579,10 +582,26 @@ const ChatMessageComponent = React.forwardRef<HTMLDivElement, ChatMessageProps>(
                   {isSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
                 </button>
                 <div className={`h-4 w-[1px] ${theme === 'dark' ? 'bg-white/10' : 'bg-gray-200'} mx-0.5`}></div>
-                <button className={`p-2 rounded-xl text-xs transition-colors border ${theme === 'dark' ? 'bg-[#151515]/40 text-[#555] border-[#222] hover:text-[#aaa]' : 'bg-[#fafafa]/40 text-gray-400 border-[#eee] hover:text-gray-800'}`} title="Helpful">
+                <button
+                  onClick={() => setFeedback(prev => prev === 'up' ? null : 'up')}
+                  className={`p-2 rounded-xl text-xs transition-colors border ${
+                    feedback === 'up'
+                      ? (theme === 'dark' ? 'bg-[#00ff9d]/15 text-[#00ff9d] border-[#00ff9d]/40' : 'bg-emerald-50 text-emerald-700 border-emerald-300')
+                      : (theme === 'dark' ? 'bg-[#151515]/40 text-[#555] border-[#222] hover:text-[#aaa]' : 'bg-[#fafafa]/40 text-gray-400 border-[#eee] hover:text-gray-800')
+                  }`}
+                  title="Helpful"
+                >
                   <ThumbsUp size={12} />
                 </button>
-                <button className={`p-2 rounded-xl text-xs transition-colors border ${theme === 'dark' ? 'bg-[#151515]/40 text-[#555] border-[#222] hover:text-[#aaa]' : 'bg-[#fafafa]/40 text-gray-400 border-[#eee] hover:text-gray-800'}`} title="Not helpful">
+                <button
+                  onClick={() => setFeedback(prev => prev === 'down' ? null : 'down')}
+                  className={`p-2 rounded-xl text-xs transition-colors border ${
+                    feedback === 'down'
+                      ? 'bg-red-500/15 text-red-500 border-red-500/40'
+                      : (theme === 'dark' ? 'bg-[#151515]/40 text-[#555] border-[#222] hover:text-[#aaa]' : 'bg-[#fafafa]/40 text-gray-400 border-[#eee] hover:text-gray-800')
+                  }`}
+                  title="Not helpful"
+                >
                   <ThumbsDown size={12} />
                 </button>
                 {i === messagesLength - 1 && (
