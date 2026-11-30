@@ -45,6 +45,13 @@ service cloud.firestore {
              data.text is string;
     }
 
+    function isValidWorkspaceState(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'payload']) &&
+             data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.payload is string && data.payload.size() <= 700000;
+    }
+
     // --- 2. Default Deny ---
     match /{document=**} {
       allow read, write: if false;
@@ -113,6 +120,13 @@ service cloud.firestore {
 
       match /notebookMessages/{msgId} {
          allow read, write: if isOwner(userId) || isAdmin();
+      }
+
+      match /workspaces/{workspaceId} {
+        allow get, list, delete: if isOwner(userId) || isAdmin();
+        allow create, update: if (isOwner(userId) || isAdmin()) &&
+                                 isValidId(workspaceId) &&
+                                 isValidWorkspaceState(incoming(), userId);
       }
       
       match /upgradeRequests/{reqId} {

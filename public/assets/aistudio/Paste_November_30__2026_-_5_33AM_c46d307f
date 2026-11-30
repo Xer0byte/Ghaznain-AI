@@ -1,0 +1,315 @@
+# PROJECT: BUILD A COMPLETE AI-POWERED BUSINESS AUTOMATION AND APPLICATION DEVELOPMENT PLATFORM
+
+## 1. Project Overview and Main Objective
+
+I want to develop a complete AI-powered platform inspired by the functionality and capabilities of eComGear.ai. My objective is to create an advanced AI ecosystem that combines AI-powered website development, full-stack application generation, business automation, specialized AI agents, database management, backend development, API integrations, workflow automation, social media management, ecommerce management, and intelligent business assistance into one unified platform. This must not be a basic chatbot or a simple AI website generator. It must be a complete software development and business automation environment where users can create, manage, customize, deploy, and operate real-world applications using natural-language instructions.
+
+The platform should allow users to describe their requirements in simple English and let AI agents understand the instructions, analyze the requirements, plan the work, generate the necessary code, create database structures, configure backend functionality, integrate external services, test the application, and deploy the final project. Users must also be able to modify existing applications through conversational instructions without manually editing every component.
+
+## 2. AI-Powered Application and Website Builder
+
+Develop a powerful AI website and application builder that allows users to generate complete websites and applications from text prompts. Users should be able to describe a project such as an ecommerce store, business website, portfolio, dashboard, CRM, booking system, educational platform, SaaS application, or management system. The AI must convert the user's description into a structured application and automatically generate the required pages, layouts, navigation, components, forms, dashboards, and interactive functionality.
+
+The website builder must support landing pages, homepages, about pages, service pages, product pages, contact pages, authentication pages, pricing pages, checkout pages, user dashboards, admin dashboards, and custom pages. It must support modern responsive designs, reusable UI components, animations, interactive elements, professional typography, dark mode, light mode, customizable colors, themes, layouts, and different design styles.
+
+Users must be able to modify any existing website through natural-language instructions. For example, users should be able to request a new navigation menu, change the color scheme, add a section, redesign a page, add a search bar, modify product cards, change typography, create a contact form, or add new functionality. The AI should understand the existing project context and update only the necessary components without unnecessarily breaking the existing application.
+
+## 3. Full-Stack Application Development
+
+The platform must generate complete full-stack applications rather than producing frontend-only designs. It should generate frontend components, backend logic, API endpoints, database structures, authentication systems, validation logic, business rules, and application configurations.
+
+The development engine should support modern technologies such as HTML5, CSS3, JavaScript, TypeScript, React, Next.js, Node.js, Python, and other suitable frameworks. Use a modular architecture so that different technologies can be selected according to project requirements. The generated source code must be clean, maintainable, reusable, secure, and production-oriented.
+
+Users must have access to their generated source code and should be able to inspect, edit, export, and download complete projects. Support project ZIP exports, GitHub integration, source-code synchronization, version management, and project backups.
+
+## 4. AI Development Agent
+
+Create an advanced AI Development Agent called Dev Agent. This agent must act as an intelligent software developer capable of understanding complete application requirements and executing multi-step development tasks.
+
+The agent should analyze user prompts, identify missing requirements, create development plans, generate frontend and backend code, create database schemas, implement APIs, debug errors, improve designs, optimize performance, and test application functionality.
+
+The agent must maintain project context and understand previously generated code. If a user requests modifications, it should inspect the existing project before changing anything. It must avoid unnecessary code duplication and preserve existing functionality.
+
+The agent should have access to controlled development tools, terminal execution, project files, package management, code analysis, debugging utilities, testing systems, and deployment tools. All sensitive operations must follow permission and approval rules.
+
+## 5. Specialized AI Agent Ecosystem
+
+Build a multi-agent ecosystem in which every AI agent has its own responsibilities, tools, permissions, configuration, and execution environment.
+
+The Dev Agent should handle website creation, software development, frontend generation, backend development, debugging, database integration, and application deployment.
+
+The Muse Agent should manage social media operations. It should generate social media content, create captions, suggest hashtags, prepare content calendars, develop marketing campaigns, schedule approved posts, analyze engagement, and prepare social media performance reports. It should support platforms such as Facebook, Instagram, LinkedIn, and other supported social networks through their official APIs.
+
+The Ledger Agent should handle business bookkeeping and financial administration. It should record expenses, categorize transactions, manage invoices, track payments, prepare financial summaries, generate monthly reports, and assist with bookkeeping workflows. It must not independently execute financial transactions without explicit authorization.
+
+The Closer Agent should operate as an intelligent sales assistant. It should manage leads, organize customer information, qualify potential customers, prepare sales proposals, schedule follow-ups, track sales pipelines, and analyze sales performance.
+
+The Haven Agent should operate as a customer service assistant. It should answer customer questions, manage support tickets, provide order information, assist with common issues, categorize customer requests, and escalate complex issues to human support staff.
+
+The CourierOne Agent should work as a personal email and scheduling assistant. It should organize emails, summarize messages, prepare email drafts, manage calendar events, schedule meetings, create reminders, and organize daily priorities. Email sending and calendar modifications must follow user permissions.
+
+The Pathfinder Agent should work as a business development assistant. It should research potential business opportunities, identify potential partnerships, analyze competitors, prepare business growth strategies, organize partnership opportunities, and generate business development reports.
+
+Each agent must have its own dashboard, conversation history, task history, execution status, available integrations, permissions, configuration, and usage statistics. The platform must allow users to activate, deactivate, configure, and manage agents independently.
+
+## 6. Multi-Agent Orchestration and Communication
+
+Implement an intelligent multi-agent orchestration system that allows multiple specialized agents to collaborate on complex tasks. The main AI orchestrator should analyze a user's request, determine which agents are required, divide the task into smaller operations, assign responsibilities, monitor execution, and combine the results.
+
+For example, if a user requests a complete ecommerce business, the Dev Agent should create the ecommerce application, the Muse Agent should prepare marketing content, the Closer Agent should organize sales workflows, the Haven Agent should configure customer support, and the Ledger Agent should assist with bookkeeping.
+
+Agents should be able to communicate through controlled internal APIs, exchange structured task information, share permitted project context, and report their progress to the orchestrator. Every task should have a unique execution ID, status, timestamp, assigned agent, input, output, and execution history.
+
+Implement task queues, scheduled execution, retry handling, failure recovery, task dependencies, agent permissions, and human approval checkpoints. Agents must never receive unrestricted access to another agent's private data or tools.
+
+## 7. Backend Infrastructure and Cloud Platform
+
+Create a dedicated cloud infrastructure called AI Cloud or equivalent. It should provide database management, server-side functions, secure secrets management, API execution, project-specific configurations, file storage, and application runtime services.
+
+The database service should allow the AI to create and manage tables, define columns, configure relationships, establish primary keys and foreign keys, create indexes, execute queries, and manage application data. Support relational databases such as PostgreSQL or MySQL and provide a flexible architecture for additional database engines.
+
+The server-side actions service should allow the AI to create secure backend functions for authentication, user registration, order processing, email notifications, payment handling, file uploads, data processing, and other application operations.
+
+The secrets management service should store API keys, database credentials, authentication secrets, and third-party service credentials securely. Sensitive credentials must never be exposed in frontend code, public project files, browser responses, or ordinary AI-generated messages.
+
+Every project should have controlled access to its own database, server functions, configuration, and credentials. Implement project isolation, role-based permissions, audit logging, backups, and recovery mechanisms.
+
+## 8. Database Management System
+
+Develop a visual and AI-controlled database management interface. Users should be able to view database tables, inspect records, create new tables, edit columns, define relationships, import data, export data, execute permitted queries, and monitor database activity.
+
+The AI should be able to create database schemas automatically based on application requirements. For an ecommerce application, it should understand how to create customers, products, categories, orders, order_items, payments, inventory, addresses, and reviews tables.
+
+Implement database migrations, validation, query optimization, indexing, backup scheduling, data recovery, and safe schema modification. Before destructive operations such as deleting tables or removing large amounts of data, require explicit user confirmation.
+
+## 9. Authentication and User Management
+
+Implement a complete authentication system supporting email and password registration, login, logout, password reset, email verification, secure sessions, and optional social login.
+
+Support user roles such as Super Admin, Workspace Owner, Administrator, Developer, Editor, and Member. Provide role-based access control so that users can only access resources permitted by their assigned roles.
+
+Include profile management, user settings, account security, active sessions, password management, invitations, and team administration.
+
+## 10. Ecommerce and Payment Management
+
+Create a complete ecommerce development environment. Users should be able to generate online stores with product categories, product listings, product details, product images, product variations, inventory, shopping carts, wishlists, checkout pages, customer accounts, order management, and admin dashboards.
+
+Implement payment integrations through supported payment providers such as Stripe and other regionally available providers. Payment processing must take place through secure server-side integrations. Never store raw card information directly in the application database.
+
+Include order confirmation, payment status, shipping information, refund workflows, discount codes, coupons, stock management, tax configuration, invoice generation, and sales analytics.
+
+The platform should also provide ecommerce automation agents that assist with product descriptions, customer support, marketing, sales follow-ups, and inventory monitoring.
+
+## 11. AI Chat Interface and Natural-Language Interaction
+
+Create an advanced conversational AI interface that acts as the central control system of the entire platform. Users should be able to communicate with the AI through a modern chat interface and request development tasks, business operations, reports, automation, research, and project modifications.
+
+The interface should support conversation history, project-specific conversations, file attachments, images, document uploads, code snippets, task summaries, execution progress, and structured responses.
+
+The AI should be able to understand follow-up instructions and maintain context across a project. It should ask clarification questions whenever essential information is missing. It should explain what actions it plans to perform and display the results of completed tasks.
+
+Provide a model-selection system that supports multiple AI model providers through configurable integrations. Support OpenRouter and compatible providers, including suitable models from DeepSeek and other providers. Implement model routing, fallback models, configurable temperature, context management, token tracking, and model-specific usage monitoring.
+
+## 12. External API Integrations and Connectors
+
+Build an extensible connector ecosystem that allows users to connect third-party services to their AI agents and applications.
+
+Support integrations for GitHub, Stripe, Google services, Gmail, Google Calendar, WhatsApp Business, supported social media APIs, email services, analytics platforms, cloud storage, and other commonly used business tools.
+
+Implement a connector management dashboard where users can add integrations, authenticate accounts, configure permissions, test connections, view integration status, and disconnect services.
+
+Support Model Context Protocol (MCP) for connecting external tools and compatible services. MCP servers must have controlled permissions and must be reviewed before their tools are made available to agents.
+
+Provide a developer API and webhook system so that external applications can communicate with the platform.
+
+## 13. Social Media Marketing and Automation
+
+Implement an integrated social media management environment. Users should be able to manage connected social media accounts, create posts, generate captions, prepare hashtags, upload media, organize content calendars, schedule posts, and monitor engagement.
+
+The AI should be capable of generating different content strategies for different platforms. It should provide post suggestions, campaign plans, content calendars, audience insights, and performance summaries.
+
+Support approval workflows before publishing content. Automated publishing must only use authorized official platform integrations and must respect their API rules and limitations.
+
+## 14. SEO Management and Website Optimization
+
+Develop an AI SEO system that helps users improve their websites' search engine visibility. The system should generate SEO titles, meta descriptions, page keywords, canonical URLs, structured data, Open Graph metadata, XML sitemaps, robots.txt configurations, and image alt text.
+
+Support structured data types such as Product, Organization, Article, LocalBusiness, and other relevant schema types.
+
+Provide Google Search Console and analytics integrations where available. Include SEO audits, broken-link detection, metadata checks, indexing configuration, content recommendations, and technical SEO reports.
+
+The AI should explain SEO problems and suggest practical improvements without guaranteeing search engine rankings.
+
+## 15. Live Preview and Visual Editing
+
+Create a real-time application preview system. Users should be able to view their generated applications while development is taking place.
+
+Provide desktop, tablet, and mobile preview modes. Include visual editing options that allow users to select page components, adjust layouts, change colors, edit text, modify spacing, and update component properties.
+
+Support version history, undo and redo, project snapshots, component restoration, and comparison between previous and current versions.
+
+Ensure that visual changes remain synchronized with the generated source code.
+
+## 16. Code Editor and Development Environment
+
+Provide an integrated code editor for users who want direct control over generated applications. Support syntax highlighting, file navigation, code search, project structure, error reporting, code formatting, and source-code editing.
+
+Provide a secure terminal environment with controlled access to package installation, build commands, tests, and development scripts.
+
+Support GitHub repository connection, branch management, commits, code synchronization, project export, and ZIP downloads.
+
+Implement automatic backups and version restoration so that users can recover earlier working versions of their projects.
+
+## 17. Hosting and Deployment System
+
+Develop a deployment system that allows users to publish applications directly from the platform.
+
+Support application builds, production configurations, environment variables, domain configuration, SSL certificates, DNS setup, deployment logs, build failure reporting, and redeployment.
+
+Provide free platform subdomains and custom domain support where permitted by the pricing plan.
+
+Users should be able to view deployment status, inspect application logs, monitor errors, and manage published projects.
+
+Implement staging and production environments, rollback functionality, deployment history, and secure environment configuration.
+
+## 18. Workflow Automation and Scheduling
+
+Develop a visual workflow automation engine that allows users to connect triggers, conditions, actions, AI agents, and external integrations.
+
+Support scheduled triggers, webhook triggers, application events, form submissions, new orders, new customers, and other configurable events.
+
+For example, when a new customer places an order, the system should be able to save the order, update inventory, trigger a payment confirmation, send an email, notify the relevant business agent, and update the dashboard.
+
+Provide a visual workflow editor with nodes, connections, conditions, branches, delays, retries, execution history, and error handling.
+
+Users must be able to pause, resume, edit, and deactivate workflows.
+
+## 19. Business Analytics and Reporting
+
+Create a central analytics dashboard that provides information about projects, users, AI agents, business operations, ecommerce sales, customer activity, automation workflows, API usage, and system performance.
+
+Provide interactive charts, graphs, tables, filters, date ranges, downloadable reports, and custom dashboards.
+
+Include revenue reports, sales reports, expense reports, customer acquisition, product performance, social media engagement, AI usage, and agent execution statistics.
+
+Allow AI agents to analyze authorized business data and generate natural-language summaries and recommendations.
+
+## 20. Workspace and Project Management
+
+Implement a multi-workspace environment in which users can organize different companies, applications, projects, teams, and agents.
+
+Each workspace should have its own settings, members, roles, projects, connected services, billing information, and activity history.
+
+Provide workspace invitations, team management, project sharing, permissions, notifications, and activity logs.
+
+Users should be able to switch between workspaces without mixing their private data or project configurations.
+
+## 21. Speed and Performance Optimization
+
+The platform must be designed for high performance and scalability. Optimize frontend rendering, database queries, API responses, background tasks, AI requests, image delivery, and application builds.
+
+Implement caching, pagination, lazy loading, image optimization, code splitting, asynchronous processing, job queues, database indexing, and efficient API communication.
+
+Long-running AI development and automation tasks must execute asynchronously. Users should receive progress updates instead of waiting for a single blocking request.
+
+Implement monitoring for application response times, AI generation duration, database latency, failed requests, task execution time, and resource utilization.
+
+Do not claim specific performance numbers unless they have been measured through actual tests.
+
+## 22. Security and Privacy Architecture
+
+Security must be a core part of the platform rather than an optional feature.
+
+Implement HTTPS, encrypted credential storage, secure authentication, session protection, role-based permissions, input validation, output sanitization, SQL injection protection, CSRF protection where applicable, rate limiting, and secure API access.
+
+Use isolated execution environments for generated code. Never allow AI-generated applications to execute arbitrary commands on the main production server.
+
+Implement audit logs, security monitoring, database backups, recovery procedures, access reviews, and controlled tool execution.
+
+Treat uploaded documents, external web content, connector responses, and user-provided code as untrusted input. Protect the AI agents against prompt injection and unauthorized data access.
+
+Require explicit user approval for sensitive operations such as publishing applications, deleting data, sending external messages, making payments, or modifying production configurations.
+
+## 23. Subscription, Billing and Usage Management
+
+Develop a subscription and billing system that supports multiple pricing plans, user limits, project limits, AI agent limits, storage quotas, and usage-based billing.
+
+Track AI model usage, tokens, API calls, background executions, database storage, and deployment resources.
+
+Provide users with a billing dashboard showing their current subscription, usage, remaining credits, invoices, payment history, and available upgrades.
+
+Implement configurable usage limits and notifications before users exceed their plan allowances.
+
+## 24. Notifications and Activity Management
+
+Create an integrated notification system for project updates, completed AI tasks, failed executions, deployment events, payment confirmations, new team invitations, workflow alerts, and agent activities.
+
+Support in-app notifications, email notifications, and other authorized notification channels.
+
+Provide a centralized activity center with filters, timestamps, task status, agent information, and relevant project links.
+
+## 25. Developer API, CLI and Extensibility
+
+Provide a developer API that allows external developers to interact with projects, agents, databases, workflows, and deployment services through authenticated endpoints.
+
+Support API keys, OAuth where appropriate, webhook subscriptions, API documentation, rate limits, request logs, and usage analytics.
+
+Provide an optional command-line interface for developers to authenticate, manage projects, deploy applications, inspect execution logs, and interact with agents.
+
+Support plugin and extension development so that new tools, agents, connectors, and automation capabilities can be added without rewriting the core platform.
+
+## 26. Admin Dashboard and Platform Control Center
+
+Create a separate Super Admin dashboard for managing the entire platform.
+
+The dashboard should provide user management, workspace management, subscriptions, billing, AI provider configuration, agent management, connector management, system logs, API monitoring, usage analytics, security events, and platform configuration.
+
+Administrators should be able to activate or deactivate AI providers, manage available models, configure agent permissions, review system errors, manage pricing plans, and monitor platform health.
+
+All administrative operations must be protected by strict authentication and authorization.
+
+## 27. User Interface and Experience
+
+Design a premium, professional, modern SaaS interface. The overall experience should be clean, responsive, intuitive, and suitable for both beginners and professional developers.
+
+The main interface should include a sidebar containing Dashboard, AI Chat, App Builder, Projects, Agents, Automations, Database, Integrations, Analytics, Deployments, Code Editor, Settings, and Billing.
+
+The central workspace should contain the conversational AI interface, project preview, development status, agent activity, and relevant project controls.
+
+Provide dark mode and light mode, responsive layouts, accessible controls, useful empty states, clear error messages, loading indicators, and smooth interactions.
+
+## 28. Technical Architecture and Recommended Technology Stack
+
+Use a modular, maintainable architecture with clearly separated frontend, backend, AI orchestration, database, agent runtime, integration, and deployment services.
+
+A recommended implementation stack is Next.js with React and TypeScript for the frontend, Tailwind CSS for styling, Node.js with NestJS or a similar backend framework, PostgreSQL for relational data, Redis for caching and job queues, and an object storage service for uploaded files.
+
+Use Python where it is appropriate for AI processing, data analysis, specialized agent services, and machine learning integrations.
+
+Use a configurable LLM gateway such as OpenRouter to connect different AI providers. Use official APIs and secure OAuth integrations for third-party services.
+
+Consider Docker for isolated application environments, background workers for asynchronous tasks, and a suitable cloud infrastructure for hosting and scaling.
+
+These technologies are recommended implementation choices, not assumptions about the internal technology stack of eComGear.ai.
+
+## 29. Testing, Debugging and Quality Assurance
+
+Implement automated testing for frontend components, backend APIs, authentication, database operations, AI tools, agent execution, workflows, integrations, and deployment processes.
+
+Include unit tests, integration tests, end-to-end tests, security checks, performance tests, and regression testing.
+
+The AI development agent must be able to inspect errors, explain their causes, propose fixes, implement approved changes, and rerun relevant tests.
+
+Do not mark a feature as complete merely because its interface has been generated. Verify that its actual functionality works.
+
+## 30. Development Strategy and Final Requirements
+
+Build the platform in carefully planned phases. Begin with the foundation, authentication, database architecture, workspace system, AI chat interface, and project management. Next, implement the AI Development Agent, application builder, code editor, live preview, and deployment system. After that, implement the specialized agents, agent orchestration, integrations, workflow automation, ecommerce, social media management, bookkeeping, sales, customer support, and business development systems. Finally, complete analytics, billing, security hardening, developer APIs, monitoring, and performance optimization.
+
+Every feature must have a working frontend interface, backend implementation, database support where required, permission controls, error handling, and appropriate testing.
+
+Do not create fake buttons, decorative dashboards, placeholder agents presented as operational, or non-functional integrations. If an external API requires credentials or an account connection, build the complete integration flow and clearly explain what the user needs to connect.
+
+Before starting implementation, inspect the existing project, understand its architecture, identify completed functionality, and create a detailed development roadmap. Do not unnecessarily replace or destroy existing working code.
+
+The final goal is to build an independent, scalable, secure, production-ready AI business and application development ecosystem that combines website generation, full-stack software development, AI agents, business automation, ecommerce, integrations, cloud services, and developer tools in one unified platform.

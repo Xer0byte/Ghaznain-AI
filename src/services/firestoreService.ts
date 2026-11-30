@@ -1432,7 +1432,7 @@ export const firestoreService = {
     callback(cached);
 
     const q = query(collection(db, messagesPath), orderBy('timestamp', 'asc'));
-    const unsub = onSnapshot(q, (snapshot) => {
+      const unsub = onSnapshot(q, (snapshot) => {
       const messages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setLocalCache(`cache_path_msgs_${messagesPath}`, messages);
       callback(messages);
@@ -1446,5 +1446,84 @@ export const firestoreService = {
       unsub();
       unregisterOffline();
     };
+  },
+
+  // Isolated Business Workspaces
+  subscribeToWorkspaces(userId: string, callback: (workspaces: any[]) => void) {
+    const path = `users/${userId}/workspaces`;
+    const unregisterOffline = registerOfflineListener(path, callback);
+
+    const cached = getLocalCache(`cache_workspaces_${userId}`, []);
+    callback(cached);
+
+    const unsub = onSnapshot(collection(db, path), (snapshot) => {
+      const items = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+      setLocalCache(`cache_workspaces_${userId}`, items);
+      callback(items);
+    }, (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) { /* Swallowed */ }
+    });
+
+    return () => {
+      unsub();
+      unregisterOffline();
+    };
+  },
+
+  async saveWorkspaceState(userId: string, workspaceId: string, name: string, payloadObj: any) {
+    const safeId = workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'default_ws';
+    const path = `users/${userId}/workspaces/${safeId}`;
+    const listPath = `users/${userId}/workspaces`;
+    const serialized = JSON.stringify(payloadObj).slice(0, 680000);
+
+    const record = {
+      id: safeId,
+      userId,
+      name: String(name || 'Default Workspace').slice(0, 120),
+      payload: serialized,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const current = getLocalCache(`cache_workspaces_${userId}`, []);
+    const exists = current.some((w: any) => w.id === safeId);
+    const updated = exists
+      ? current.map((w: any) => (w.id === safeId ? record : w))
+      : [record, ...current];
+    setLocalCache(`cache_workspaces_${userId}`, updated);
+    triggerOfflineUpdate(listPath, updated);
+
+    try {
+      await setDoc(doc(db, path), {
+        userId,
+        name: record.name,
+        payload: serialized,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      } catch (e) { /* Swallowed */ }
+    }
+  },
+
+  async deleteWorkspaceState(userId: string, workspaceId: string) {
+    const safeId = workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const path = `users/${userId}/workspaces/${safeId}`;
+    const listPath = `users/${userId}/workspaces`;
+
+    const current = getLocalCache(`cache_workspaces_${userId}`, []);
+    const updated = current.filter((w: any) => w.id !== safeId);
+    setLocalCache(`cache_workspaces_${userId}`, updated);
+    triggerOfflineUpdate(listPath, updated);
+
+    try {
+      await deleteDoc(doc(db, path));
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      } catch (e) { /* Swallowed */ }
+    }
   }
 };

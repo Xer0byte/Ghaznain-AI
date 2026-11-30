@@ -134,6 +134,18 @@
         "timestamp": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "role", "content"]
+    },
+    "WorkspaceState": {
+      "title": "Business Workspace State",
+      "description": "Isolated workspace configuration, brand memory, agents, DB schema, workflows, connectors, commerce, and deployments",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string", "maxLength": 120 },
+        "payload": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "payload"]
     }
   },
   "firestore": {
@@ -168,6 +180,10 @@
     "/users/{userId}/notebookMessages/{messageId}": {
       "schema": "NotebookMessage",
       "description": "User-specific notebook chat messages"
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": "WorkspaceState",
+      "description": "User-specific isolated business automation & app development workspaces"
     },
     "/users/{userId}/upgradeRequests/{requestId}": {
       "schema": "UpgradeRequest",

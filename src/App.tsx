@@ -25,6 +25,7 @@ import { DiffViewerModal } from './components/DiffViewerModal';
 import { VoiceWaveVisualizer } from './components/VoiceWaveVisualizer';
 import { AgentWorkspace } from './components/AgentWorkspace';
 import { STARTER_TEMPLATES } from './lib/templates';
+import { createDefaultWorkspaceState, DbTableSchema, exportFullStackWorkspaceZip } from './lib/platformTypes';
 
 const CustomAlert = ({ message, onClose, theme }: { message: string, onClose: () => void, theme: string }) => (
   <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -2099,6 +2100,69 @@ export default function App() {
     setPreviewKey((k) => k + 1);
     setView('ide');
   }, []);
+
+  const [ideSnapshots, setIdeSnapshots] = useState<
+    Array<{ id: string; label: string; timestamp: number; language: string; files: SandboxFile[] }>
+  >(() => {
+    try {
+      const saved = localStorage.getItem('xer0byteSandboxSnapshots');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('xer0byteSandboxSnapshots', JSON.stringify(ideSnapshots.slice(0, 15)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [ideSnapshots]);
+
+  const handleSaveSandboxSnapshot = () => {
+    const syncedFiles = ideFiles.map((f) =>
+      f.name === ideActiveFile ? { ...f, content: canvasContent } : f
+    );
+    const snap = {
+      id: `snap_${Date.now()}`,
+      label: `v1.${ideSnapshots.length + 1} (${ideActiveFile || canvasLanguage})`,
+      timestamp: Date.now(),
+      language: canvasLanguage,
+      files: syncedFiles,
+    };
+    setIdeSnapshots((prev) => [snap, ...prev].slice(0, 15));
+    setAlertModal({ isOpen: true, message: `Saved workspace snapshot "${snap.label}". Restore anytime from Sandbox History.` });
+  };
+
+  const handleExportFullStackSandbox = async () => {
+    try {
+      let activeTables: DbTableSchema[] = createDefaultWorkspaceState().tables;
+      try {
+        const rawTables = localStorage.getItem('xer0byteActiveWorkspaceTables');
+        if (rawTables) {
+          const parsed = JSON.parse(rawTables);
+          if (Array.isArray(parsed) && parsed.length > 0) activeTables = parsed;
+        }
+      } catch {
+        // Fallback to default schema
+      }
+      let brandName = 'Xer0byte-App';
+      try {
+        const rawBrand = localStorage.getItem('xer0byteBrandMemory');
+        if (rawBrand) brandName = JSON.parse(rawBrand)?.brandName || brandName;
+      } catch {
+        // Fallback
+      }
+      const filesToExport =
+        isWebSandboxLanguage(canvasLanguage) && ideFiles.length > 0
+          ? ideFiles.map((f) => (f.name === ideActiveFile ? { ...f, content: canvasContent } : f))
+          : [{ name: 'index.html', content: canvasContent || '<h1>Xer0byte App</h1>' }];
+      await exportFullStackWorkspaceZip(filesToExport, activeTables, brandName);
+    } catch (err: any) {
+      setAlertModal({ isOpen: true, message: `Failed to export full-stack bundle: ${err?.message || 'Unknown error'}` });
+    }
+  };
   
   const [idePrompt, setIdePrompt] = useState("");
   const [isThinkingIde, setIsThinkingIde] = useState(false);
@@ -2498,6 +2562,7 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem('xer0byteTheme', theme);
+    document.documentElement.classList.toggle('dark', theme === 'dark');
     localStorage.setItem('xer0byteView', view);
     if (currentConversationId) {
       localStorage.setItem('xer0byteCurrentConvId', currentConversationId);
@@ -5966,6 +6031,22 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
               setShowIdeChat(true);
               setView('ide');
             }}
+            onOpenCodeInSandbox={(rawOutput) => {
+              const parsedFiles = parseSandboxFileBlocks(rawOutput);
+              if (parsedFiles.length > 0) {
+                openCodeInSandbox({
+                  files: parsedFiles,
+                  language: 'web',
+                  content: parsedFiles[0].content,
+                });
+              } else {
+                const extracted = extractPrimaryCodeBlock(rawOutput, 'html') || rawOutput;
+                openCodeInSandbox({
+                  language: 'html',
+                  content: extracted,
+                });
+              }
+            }}
             onSendToMainChat={(text) => {
               setInputText(text);
               setView(messages.length > 0 ? 'chat' : 'home');
@@ -7029,6 +7110,20 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                 >
                   <Play size={12} fill="currentColor" /> {isCanvasRunning ? 'Running' : 'Run'}
                 </button>
+                <button
+                  onClick={handleSaveSandboxSnapshot}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:border-[#00ff9d] hover:text-[#00ff9d] bg-[#111]' : 'border-[#ccc] text-[#555] hover:border-black bg-white'}`}
+                  title="Save Workspace Version Snapshot"
+                >
+                  <Archive size={12} /> Snapshot
+                </button>
+                <button
+                  onClick={handleExportFullStackSandbox}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-[#00ff9d]/40 text-[#00ff9d] hover:bg-[#00ff9d]/10 bg-[#111]' : 'border-[#006633]/40 text-[#006633] hover:bg-black/5 bg-white'}`}
+                  title="Export Full-Stack ZIP (Frontend + Express server.ts + database/schema.sql)"
+                >
+                  <Download size={12} /> Full-Stack ZIP
+                </button>
                 <button onClick={() => setCanvasMode(canvasMode === 'edit' ? 'split' : 'edit')} className={`px-3 py-1.5 rounded-full font-bold text-[10px] sm:text-xs border transition-all whitespace-nowrap ${theme === 'dark' ? 'border-[#444] text-[#aaa] hover:bg-[#222] bg-[#111]' : 'border-[#ccc] text-[#555] hover:bg-[#eee] bg-white'}`}>
                   {canvasMode === 'edit' ? 'Preview' : 'Editor Only'}
                 </button>
@@ -7199,6 +7294,39 @@ ${Object.keys(sessionAssets).length > 0 ? `5. ASSETS AVAILABLE: [${Object.keys(s
                           ))
                         )}
                         
+                        <div className="p-4 border-t border-b bg-black/5 dark:bg-white/5 font-bold text-[10px] uppercase tracking-widest opacity-60 flex items-center justify-between">
+                          <span>Version Snapshots ({ideSnapshots.length})</span>
+                          <button
+                            onClick={handleSaveSandboxSnapshot}
+                            className="text-[#00ff9d] hover:underline normal-case tracking-normal font-semibold"
+                          >
+                            + Save Now
+                          </button>
+                        </div>
+                        {ideSnapshots.length === 0 ? (
+                          <div className="p-4 text-center opacity-40 text-xs">No snapshots saved yet. Click Snapshot in toolbar to save a restore point.</div>
+                        ) : (
+                          ideSnapshots.map((snap) => (
+                            <div
+                              key={snap.id}
+                              onClick={() => {
+                                openCodeInSandbox({
+                                  files: snap.files,
+                                  language: snap.language,
+                                  content: snap.files[0]?.content || '',
+                                });
+                              }}
+                              className={`p-3 border-b cursor-pointer transition-colors flex items-center justify-between gap-2 ${theme === 'dark' ? 'border-[#222] hover:bg-[#1a1a1a]' : 'border-[#eee] hover:bg-[#f0f0f0]'}`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">{snap.label}</div>
+                                <div className="text-[10px] opacity-50">{new Date(snap.timestamp).toLocaleString()}</div>
+                              </div>
+                              <span className="text-[10px] font-bold text-[#00ff9d] shrink-0">Restore</span>
+                            </div>
+                          ))
+                        )}
+
                         <div className="p-4 border-t border-b bg-black/5 dark:bg-white/5 font-bold text-[10px] uppercase tracking-widest opacity-40">
                           Sandbox Code History
                         </div>

@@ -796,6 +796,203 @@ app.get("/api/proxy", async (req, res) => {
   }
 });
 
+// --- Platform Hub: AI Providers, OpenRouter Gateway, Connectors/MCP Tester & Live SEO/GEO Inspector ---
+app.get("/api/ai/providers", (_req, res) => {
+  res.json({
+    providers: {
+      gemini: {
+        configured: Boolean(process.env.GEMINI_API_KEY),
+        models: [
+          "gemini-4-hydrogen",
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-3.1-flash-lite",
+          "gemini-3.1-flash-lite-image",
+          "gemini-3.8-flash-lite-tts",
+        ],
+      },
+      openrouter: {
+        configured: Boolean(process.env.OPENROUTER_API_KEY),
+        models: [
+          "deepseek/deepseek-chat-v3-0324",
+          "deepseek/deepseek-r1",
+          "anthropic/claude-sonnet-4",
+          "openai/gpt-4.1",
+        ],
+      },
+    },
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/api/openrouter/generate", async (req, res) => {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({
+      error: "OpenRouter is not configured on this server. Add OPENROUTER_API_KEY in Settings > Secrets, or switch routing to Gemini.",
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const model = String(req.body?.model || "deepseek/deepseek-chat-v3-0324").slice(0, 120);
+    const messages = Array.isArray(req.body?.messages)
+      ? req.body.messages
+      : [{ role: "user", content: String(req.body?.prompt || "") }];
+    const temperature = typeof req.body?.temperature === "number" ? Math.min(2, Math.max(0, req.body.temperature)) : 0.7;
+
+    const orRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.APP_URL || "http://localhost:3000",
+        "X-Title": "Xer0byte AI Platform",
+      },
+      body: JSON.stringify({ model, messages, temperature }),
+      signal: controller.signal,
+    });
+    const data: any = await orRes.json();
+    if (!orRes.ok || data?.error) {
+      return res.status(orRes.status || 500).json({ error: data?.error?.message || "OpenRouter request failed" });
+    }
+    res.json({
+      text: data?.choices?.[0]?.message?.content || "",
+      modelUsed: data?.model || model,
+      usage: data?.usage || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "OpenRouter request failed" });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+app.post("/api/connectors/test", async (req, res) => {
+  try {
+    const endpointUrl = String(req.body?.url || "").trim();
+    const method = String(req.body?.method || "GET").toUpperCase() === "POST" ? "POST" : "GET";
+    if (!endpointUrl) {
+      return res.status(400).json({ error: "Endpoint URL is required." });
+    }
+
+    const parsed = await validateExternalUrl(endpointUrl);
+    const startMs = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+
+    try {
+      const response = await fetch(parsed.toString(), {
+        method,
+        headers: {
+          "User-Agent": "Xer0byte-Connector-Verifier/1.0",
+          Accept: "application/json, text/plain, text/html;q=0.8",
+          ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(method === "POST"
+          ? {
+              body: JSON.stringify(
+                req.body?.payload && typeof req.body.payload === "object"
+                  ? req.body.payload
+                  : { event: "xer0byte.ping", timestamp: new Date().toISOString() }
+              ),
+            }
+          : {}),
+        redirect: "follow",
+        signal: controller.signal,
+      });
+
+      if (response.url) {
+        await validateExternalUrl(response.url);
+      }
+      const latencyMs = Date.now() - startMs;
+      const rawText = (await response.text()).slice(0, 1500);
+      res.json({
+        ok: response.ok,
+        status: response.status,
+        statusText: response.statusText,
+        latencyMs,
+        finalUrl: response.url || parsed.toString(),
+        contentType: response.headers.get("content-type") || "unknown",
+        preview: rawText,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err: any) {
+    const status = err?.message?.includes("not permitted") ? 403 : 400;
+    res.status(status).json({ ok: false, error: err?.message || "Connection test failed" });
+  }
+});
+
+app.post("/api/v1/seo-inspect", async (req, res) => {
+  try {
+    const rawUrl = String(req.body?.url || "").trim();
+    if (!rawUrl) {
+      return res.status(400).json({ error: "Website URL is required." });
+    }
+    const parsed = await validateExternalUrl(rawUrl);
+    const origin = parsed.origin;
+
+    const [pageData, robotsRes, sitemapRes] = await Promise.all([
+      readSingleExternalUrl(parsed.toString()),
+      fetchWithTimeout(`${origin}/robots.txt`, { "User-Agent": "Xer0byte-SEO-Auditor/1.0" }, 7000).catch(() => null),
+      fetchWithTimeout(`${origin}/sitemap.xml`, { "User-Agent": "Xer0byte-SEO-Auditor/1.0" }, 7000).catch(() => null),
+    ]);
+
+    const robotsText = robotsRes && robotsRes.ok ? (await robotsRes.text()).slice(0, 8000) : "";
+    const sitemapPresent = Boolean(sitemapRes && sitemapRes.ok);
+    const rawHtml = pageData.rawHtml || "";
+
+    const canonicalMatch = rawHtml.match(/<link[^>]+rel=["']canonical["'][^>]*href=["']([^"']+)["']/i);
+    const ogTitleMatch = rawHtml.match(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+    const ogDescMatch = rawHtml.match(/<meta[^>]+property=["']og:description["'][^>]*content=["']([^"']+)["']/i);
+    const h1Count = pageData.headings.filter((h) => h.startsWith("H1:")).length;
+
+    const checkBotBlocked = (bot: string) => {
+      if (!robotsText) return "not-specified (allowed)";
+      const regex = new RegExp(`User-agent:\\s*${bot}[\\s\\S]*?(?=User-agent:|$)`, "i");
+      const block = robotsText.match(regex)?.[0] || "";
+      if (/Disallow:\s*\/\s*$/im.test(block)) return "blocked";
+      if (/Allow:\s*\//im.test(block)) return "allowed";
+      return "not-specified (allowed)";
+    };
+
+    res.json({
+      ok: pageData.ok,
+      url: pageData.url,
+      title: pageData.title,
+      titleLength: pageData.title.length,
+      description: pageData.description,
+      descriptionLength: pageData.description.length,
+      canonical: canonicalMatch ? canonicalMatch[1] : "",
+      ogTitle: ogTitleMatch ? ogTitleMatch[1] : "",
+      ogDescription: ogDescMatch ? ogDescMatch[1] : "",
+      h1Count,
+      headings: pageData.headings.slice(0, 25),
+      jsonLdCount: pageData.jsonLdBlocks.length,
+      jsonLdBlocks: pageData.jsonLdBlocks,
+      linkCount: pageData.links.length,
+      robotsTxtPresent: Boolean(robotsText),
+      robotsTxtSnippet: robotsText.slice(0, 1500),
+      sitemapPresent,
+      aiCrawlerAccess: {
+        Googlebot: checkBotBlocked("Googlebot"),
+        "Google-Extended": checkBotBlocked("Google-Extended"),
+        GPTBot: checkBotBlocked("GPTBot"),
+        PerplexityBot: checkBotBlocked("PerplexityBot"),
+        "Claude-SearchBot": checkBotBlocked("Claude-SearchBot"),
+      },
+      readableExcerpt: pageData.readableText.slice(0, 6000),
+      fetchMethod: pageData.fetchMethod,
+    });
+  } catch (err: any) {
+    const status = err?.message?.includes("not permitted") ? 403 : 400;
+    res.status(status).json({ error: err?.message || "SEO inspection failed" });
+  }
+});
+
 // Vite / Static serving
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
